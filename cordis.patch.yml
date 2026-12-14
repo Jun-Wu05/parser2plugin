@@ -1,0 +1,10 @@
+# parser2plugin 的 bundle 层：把插件自己插进 profile 的插件树。
+#
+# 这一行由 `dsh plugin --profile <name> add <path>` 自动装配——包在 package.json 里
+# 声明了 dsh.bundle.patch，CLI 只负责把包名记进 dsh.profile.bundles，patch 文档由
+# 启动器叠放。`dsh plugin remove` 后包名离开依赖与 bundles 列表，本层随之消失。
+# 无需手动编辑 profile 里的任何文件。
+- insert:
+    - id: parser2plugin
+      name: 'parser2plugin'
+      config: {}

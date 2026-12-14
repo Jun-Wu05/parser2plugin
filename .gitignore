@@ -2,6 +2,9 @@
 __pycache__/
 *.py[cod]
 
+# Node
+node_modules/
+
 # pytest
 .pytest_cache/
 

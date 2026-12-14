@@ -13,6 +13,11 @@
 ## 目录
 
 ```
+package.json              插件包声明（dsh.bundle.patch + dsh.client）
+cordis.patch.yml          bundle 层：把插件自己插进 profile 的插件树
+lib/index.js              host 半：向工具注册表交 parser_mapping_review
+lib/client.js             client 半：在 tool.call.toolview 里按工具名定址渲染面板
+test/                     插件 seam 测试（node --test，零依赖）
 skills/parser-skills/     技能正文与脚本（自包含）
   SKILL.md                路由与消歧表
   _shared/                共用脚本：标准目录、配置读写、事件绑定、候选检索……
@@ -33,15 +38,43 @@ AGENTS.md                 agent 入口说明
 
 ## 跑测试
 
+技能回归：
+
 ```
 python -m pytest tests -q
 ```
 
 当前基线：Python 3.11，pytest 8.3.5，**640 passed**。
 
-技能的脚本与测试按相对路径定位仓库根（`tests/` 与 `skills/` 必须同级），所以直接在本仓根执行即可，无需安装或设置 `PYTHONPATH`。
+技能脚本与测试按相对路径定位仓库根（`tests/` 与 `skills/` 必须同级），所以直接在本仓根执行即可，无需安装或设置 `PYTHONPATH`。
 
-技能唯一的第三方依赖是 `openpyxl`（4 处延迟导入），不随仓打包 venv。
+插件 seam：
+
+```
+npm test          # 等价于 node --test --test-isolation=none "test/*.test.mjs"
+```
+
+当前 **11 passed**。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。
+
+技能唯一的第三方依赖是 `openpyxl`（4 处延迟导入），插件零运行时依赖，都不随仓打包 venv/node_modules。
+
+## 插件
+
+装进某个 profile（本例是 `web`）：
+
+```
+dsh plugin --profile web add <本仓路径>
+```
+
+一条命令就够：包在 `package.json` 里声明了 `dsh.bundle.patch`，CLI 会把它记进 `dsh.profile.bundles`，启动器随后叠放 `cordis.patch.yml`。卸载 `dsh plugin --profile web remove parser2plugin` 后合成树里不留任何条目。
+
+两点必须知道：
+
+- **新装的 bundle 要重启宿主进程才进组合**。`patchReload: live` 只管 profile 自己的用户 patch 文件，不管新装的包。
+- **client 半要刷新页面才进启动图**。刷新之后本插件的改动才能靠重写 `lib/client.js` 触发热替换。
+
+当前状态：`parser_mapping_review` 只回一块静态面板（通路骨架），不做判定、不写产物；映射与写回在后续切片接上 `parser-skills` 脚本。
+
 
 ## 开发约定
 
