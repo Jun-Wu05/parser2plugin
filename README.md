@@ -75,7 +75,6 @@ dsh plugin --profile web add <本仓路径>
 
 当前状态：`parser_mapping_review` 只回一块静态面板（通路骨架），不做判定、不写产物；映射与写回在后续切片接上 `parser-skills` 脚本。
 
-
 ## 开发约定
 
 - 三条不变式：规则只住在技能脚本里（插件零判定，[ADR-0001](docs/adr/0001-rules-live-in-parser-skills.md)）；技能可独立拷走；草稿不是产物，应用才落盘。

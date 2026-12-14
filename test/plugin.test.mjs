@@ -170,7 +170,7 @@ function panel() {
   return state.registrations[0].component
 }
 
-test('面板渲染出 presentationMeta 里的事实', () => {
+test('面板渲染出 presentationMeta 里的事实（含 status）', () => {
   const Panel = panel()
   const tree = Panel({
     callId: 'c1',
@@ -187,6 +187,7 @@ test('面板渲染出 presentationMeta 里的事实', () => {
   assert.match(text, /标准字段映射表/)
   assert.match(text, /张三的样例/)
   assert.match(text, /骨架版/)
+  assert.match(text, /status=placeholder/)
   assert.equal(tree.props['data-state'], 'ok')
 })
 
@@ -220,6 +221,15 @@ test('meta 不合法时退回最小一行，绝不抛异常', () => {
     const text = flattenText(tree)
     assert.match(text, /服务端给的一句话/)
     assert.equal(tree.props['data-state'], 'ok')
+  }
+})
+
+test('block 缺失或畸形时头部退回工具名，不抛异常', () => {
+  const Panel = panel()
+  for (const block of [null, undefined, 'x', 42]) {
+    const tree = Panel({ callId: 'c6', toolName: host.TOOL_NAME, block })
+    assert.equal(tree.props['data-state'], undefined, '连状态都判断不了时不显示徽标')
+    assert.match(flattenText(tree), new RegExp(host.TOOL_NAME))
   }
 })
 

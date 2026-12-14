@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "把 toolswithagent v2 工作台的业务交互面（标准字段映射表、事件标注确认表、草稿与应用）搬进 DSH 会话的插件。判定与写回仍由 parser-skills 的 Python 脚本承担 —— 插件零判定。",
+  "description": "把 toolswithagent v2 工作台的业务交互面（标准字段映射表、事件标注待人工确认、草稿与应用）搬进 DSH 会话的插件。判定与写回仍由 parser-skills 的 Python 脚本承担 —— 插件零判定。",
   "engines": {
     "dsh": ">=0.2.0-rc.2"
   },
