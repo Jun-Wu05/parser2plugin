@@ -20,15 +20,23 @@ const packageJson = JSON.parse(await readFile(new URL('../package.json', import.
 
 // ---------------------------------------------------------------- host 半
 
-/** 假宿主：只把 register 收下来。 */
+/** 假宿主：把工具注册与技能提供方注册都收下来。 */
 function makeHostCtx() {
   const registered = []
-  return { registered, ctx: { tools: { register: (definition) => { registered.push(definition) } } } }
+  const providers = []
+  return {
+    registered,
+    providers,
+    ctx: {
+      tools: { register: (definition) => { registered.push(definition) } },
+      skills: { registerProvider: (create) => { providers.push(create({})); return () => {} } },
+    },
+  }
 }
 
 test('包声明与插件身份一致', () => {
   assert.equal(host.name, packageJson.name)
-  assert.deepEqual(host.inject, ['tools'])
+  assert.deepEqual(host.inject, ['tools', 'skills'])
   assert.equal(packageJson.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(packageJson.dsh.client.platform, 'web')
   assert.equal(packageJson.exports['./client'], './lib/client.js')
