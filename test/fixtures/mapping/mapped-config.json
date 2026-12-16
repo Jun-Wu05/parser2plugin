@@ -1,0 +1,23 @@
+[
+  {
+    "name": "防火墙规则组",
+    "children": [
+      {
+        "name": "防火墙_kv_子规则",
+        "parser": { "name": "delimitWithKeyMap", "tab": "=", "delimit": " " },
+        "sample": "src_ip=1.2.3.4 action_type=deny",
+        "normalize": [
+          {
+            "index": "original_log",
+            "field": "original_log",
+            "entity": "审计",
+            "sim": false,
+            "core": false
+          },
+          { "index": "src_ip", "field": "src_address", "entity": "流量", "sim": true, "core": false },
+          { "index": "action_type", "field": null, "entity": null, "sim": null, "core": null }
+        ]
+      }
+    ]
+  }
+]

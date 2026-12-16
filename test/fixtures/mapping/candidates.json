@@ -1,0 +1,121 @@
+{
+  "fields": [
+    {
+      "field": "src_ip",
+      "enum_short_circuit": null,
+      "value_profiles": [
+        {
+          "owner": "主机登录_kv_子规则",
+          "source": "excel",
+          "scanned_lines": 100,
+          "hit_lines": 90,
+          "empty_count": 0,
+          "distinct_count": 2,
+          "values": { "1.2.3.4": 3, "10.0.0.1": 2 }
+        },
+        {
+          "owner": "告警_json_子规则",
+          "source": "sample",
+          "scanned_lines": 1,
+          "hit_lines": 1,
+          "empty_count": 0,
+          "distinct_count": 1,
+          "values": { "1.2.3.4": 1 }
+        }
+      ],
+      "candidates": [
+        { "name": "源地址", "score": 1.0, "field_name": "src_address", "by_stripped": "", "object": "流量,登录", "type": "IP", "description": "", "enum_whitelist": [] },
+        { "name": "目的地址", "score": 0.5, "field_name": "dst_address", "by_stripped": "", "object": "流量,登录", "type": "IP", "description": "", "enum_whitelist": [] }
+      ]
+    },
+    {
+      "field": "dst_ip",
+      "enum_short_circuit": null,
+      "value_profiles": [
+        {
+          "owner": "主机登录_kv_子规则",
+          "source": "excel",
+          "scanned_lines": 100,
+          "hit_lines": 80,
+          "empty_count": 0,
+          "distinct_count": 1,
+          "values": { "10.0.0.1": 2 }
+        }
+      ],
+      "candidates": [
+        { "name": "目的地址", "score": 1.0, "field_name": "dst_address", "by_stripped": "", "object": "流量,登录", "type": "IP", "description": "", "enum_whitelist": [] }
+      ]
+    },
+    {
+      "field": "user",
+      "enum_short_circuit": null,
+      "value_profiles": [
+        {
+          "owner": "主机登录_kv_子规则",
+          "source": "excel",
+          "scanned_lines": 100,
+          "hit_lines": 40,
+          "empty_count": 0,
+          "distinct_count": 2,
+          "values": { "S-1-5-21-100": 5, "S-1-5-21-200": 1 }
+        }
+      ],
+      "candidates": [
+        { "name": "用户名称", "score": 0.9, "field_name": "user_name", "by_stripped": "", "object": "主机,登录", "type": "字符", "description": "", "enum_whitelist": [] },
+        { "name": "用户ID", "score": 0.6, "field_name": "user_id", "by_stripped": "", "object": "用户", "type": "字符", "description": "", "enum_whitelist": [] }
+      ]
+    },
+    {
+      "field": "user_agent",
+      "enum_short_circuit": null,
+      "value_profiles": [
+        {
+          "owner": "主机登录_kv_子规则",
+          "source": "sample",
+          "scanned_lines": 1,
+          "hit_lines": 1,
+          "empty_count": 0,
+          "distinct_count": 1,
+          "values": { "curl/8.0": 1 }
+        }
+      ],
+      "candidates": [
+        { "name": "浏览器标识", "score": 0.4, "field_name": "browser_ua", "by_stripped": "", "object": "流量", "type": "字符", "description": "", "enum_whitelist": [] }
+      ]
+    },
+    {
+      "field": "alert_name",
+      "enum_short_circuit": null,
+      "value_profiles": [
+        {
+          "owner": "告警_json_子规则",
+          "source": "config_preview",
+          "scanned_lines": 1,
+          "hit_lines": 1,
+          "empty_count": 0,
+          "distinct_count": 1,
+          "values": { "可疑登录": 1 }
+        }
+      ],
+      "candidates": [
+        { "name": "告警名称", "score": 0.6, "field_name": "alert_name_field", "by_stripped": "", "object": "安全事件类型", "type": "字符", "description": "", "enum_whitelist": [] }
+      ]
+    },
+    {
+      "field": "http_method",
+      "enum_short_circuit": { "standard": "HTTP请求方法", "source": "exact" },
+      "value_profiles": [
+        {
+          "owner": "告警_json_子规则",
+          "source": "sample",
+          "scanned_lines": 1,
+          "hit_lines": 1,
+          "empty_count": 0,
+          "distinct_count": 1,
+          "values": { "GET": 1 }
+        }
+      ],
+      "candidates": []
+    }
+  ]
+}

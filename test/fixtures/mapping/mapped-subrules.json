@@ -1,0 +1,35 @@
+[
+  {
+    "name": "主机登录_kv_子规则",
+    "parser": { "name": "delimitWithKeyMap", "tab": "=", "delimit": " " },
+    "sample": "type=login src_ip=1.2.3.4 dst_ip=10.0.0.1 user=S-1-5-21-100 user_agent=curl/8.0",
+    "normalize": [
+      {
+        "index": "original_log",
+        "field": "original_log",
+        "entity": "审计",
+        "sim": false,
+        "core": false,
+        "mappings": [
+          { "equal": "type=login src_ip=1.2.3.4 dst_ip=10.0.0.1 user=S-1-5-21-100 user_agent=curl/8.0", "type": "EQUAL" }
+        ]
+      },
+      { "index": "日志类型", "field": "log_type", "entity": "链路", "sim": false, "core": false },
+      { "index": "src_ip", "field": "src_address", "entity": "流量", "sim": true, "core": false },
+      { "index": "dst_ip", "field": "dst_address", "entity": "流量", "sim": true, "core": false },
+      { "index": "user", "field": "user_id", "entity": "用户", "sim": true, "core": false },
+      { "index": "user_agent", "field": null, "entity": null, "sim": null, "core": null }
+    ]
+  },
+  {
+    "name": "告警_json_子规则",
+    "parser": { "name": "json", "tab": "=", "delimit": " " },
+    "sample": "{\"alert_name\":\"可疑登录\",\"old_field\":\"x\",\"http_method\":\"GET\",\"src_ip\":\"1.2.3.4\"}",
+    "normalize": [
+      { "index": "src_ip", "field": "src_address", "entity": "流量", "sim": true, "core": false },
+      { "index": "old_field", "field": "some_field", "entity": "其他", "sim": true, "core": false },
+      { "index": "alert_name", "field": null, "entity": null, "sim": null, "core": null },
+      { "index": "http_method", "field": "http_method", "entity": "http协议", "sim": true, "core": false }
+    ]
+  }
+]
