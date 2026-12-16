@@ -15,7 +15,8 @@
 ```
 package.json              插件包声明（dsh.bundle.patch + dsh.client）
 cordis.patch.yml          bundle 层：把插件自己插进 profile 的插件树
-lib/index.js              host 半：向工具注册表交 parser_mapping_review
+lib/index.js              host 半：向工具注册表交 parser_mapping_review，向技能注册表挂随包提供方
+lib/skills.js             随包技能提供方：把 skills/parser-skills 贡献进 ctx.skills
 lib/client.js             client 半：在 tool.call.toolview 里按工具名定址渲染面板
 test/                     插件 seam 测试（node --test，零依赖）
 skills/parser-skills/     技能正文与脚本（自包含）
@@ -54,7 +55,7 @@ python -m pytest tests -q
 npm test          # 等价于 node --test --test-isolation=none "test/*.test.mjs"
 ```
 
-当前 **11 passed**。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。
+当前 **22 passed**（plugin 12 + skills 10，随切片增长）。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。
 
 技能唯一的第三方依赖是 `openpyxl`（4 处延迟导入），插件零运行时依赖，都不随仓打包 venv/node_modules。
 
@@ -73,7 +74,7 @@ dsh plugin --profile web add <本仓路径>
 - **新装的 bundle 要重启宿主进程才进组合**。`patchReload: live` 只管 profile 自己的用户 patch 文件，不管新装的包。
 - **client 半要刷新页面才进启动图**。刷新之后本插件的改动才能靠重写 `lib/client.js` 触发热替换。
 
-当前状态：`parser_mapping_review` 只回一块静态面板（通路骨架），不做判定、不写产物；映射与写回在后续切片接上 `parser-skills` 脚本。
+当前状态：`parser_mapping_review` 只回一块静态面板（通路骨架），不做判定、不写产物；映射与写回在后续切片接上 `parser-skills` 脚本。技能已随包发行：装完插件 agent 即可用 `skill` 工具加载 `parser-skills`（`lib/skills.js`），本地技能目录（`.dsh/skills` 等）按平台优先级遮蔽随包版本。
 
 ## 开发约定
 
