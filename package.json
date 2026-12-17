@@ -17,6 +17,7 @@
   "files": [
     "lib",
     "skills",
+    "vendor",
     "cordis.patch.yml",
     "README.md"
   ],
