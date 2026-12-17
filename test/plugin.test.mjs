@@ -252,8 +252,8 @@ test('client 半在 tool.call.toolview 里用同一个工具名定址', () => {
   const { state, ctx } = makeClientCtx()
   clientExports.apply(ctx)
 
-  // 注入键：工具视图 + 宽面板停靠区（dock 细节另有专测）
-  assert.deepEqual(state.injectedKeys.sort(), ['conversation.composer.dock', 'tool.call.toolview'])
+  // 注入键：工具视图 + 宽面板停靠区 + 全局面板层（#8 替换确认卡；细节另有专测）
+  assert.deepEqual(state.injectedKeys.sort(), ['conversation.composer.dock', 'shell.overlay', 'tool.call.toolview'])
   const toolview = state.registrations.find((row) => row.options.name === 'tool.call.toolview')
   assert.ok(toolview, 'toolview 注册应在')
   assert.deepEqual(toolview.options, {
@@ -571,13 +571,13 @@ test('宽面板：控件回调接线——页签/搜索/筛选/翻页/关闭', (
   ])
 })
 
-test('dock 接线：conversation.composer.dock 挂 list 型面板', () => {
+test('dock 接线：conversation.composer.dock 挂 list 型面板（#8 起 shell.overlay 同批注入）', () => {
   const { exports: clientExports } = loadClient()
   const { state, ctx } = makeClientCtx()
   clientExports.apply(ctx)
 
-  assert.deepEqual(state.injectedKeys.sort(), ['conversation.composer.dock', 'tool.call.toolview'])
-  assert.equal(state.registrations.length, 2)
+  assert.deepEqual(state.injectedKeys.sort(), ['conversation.composer.dock', 'shell.overlay', 'tool.call.toolview'])
+  assert.equal(state.registrations.length, 3)
   const dock = state.registrations.find(
     (row) => row.options.name === 'conversation.composer.dock',
   )
@@ -1111,4 +1111,267 @@ test('#7 竞态守卫：应用成功的迟到回读不覆盖换模型后的面�
   release({ ok: true, value: { version: 9, ops: [] } })
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(exports.__testables.getDraftSnapshot().version, 2, '旧基准的迟到回包必须被丢弃')
+})
+
+// ------------------------------------------------------------ #8 替换冲突
+
+/** #8 专用模型：双子规则——user 持有 用户ID、uid 未匹配（选中 用户ID 即冲突）；
+ * 告警子规则的 src_ip/alert_user 未匹配（跨子规则镜像与同名语义用）。 */
+function replaceModelFixture() {
+  return {
+    status: 'ok',
+    title: '标准字段映射表',
+    kind: 'subrules',
+    basis: { mapped: 'D:\\tmp\\产物R_映射后.json', candidates: 'D:\\tmp\\产物R_候选.json', kind: 'subrules' },
+    subrules: [{ name: '主机登录', fieldCount: 3 }, { name: '告警', fieldCount: 2 }],
+    rows: [
+      { subrule: '主机登录', field: 'src_ip', standard: '源地址', status: 'mapped', evidence: 'top_candidate', samples: [], hasValueMapping: false },
+      { subrule: '主机登录', field: 'user', standard: '用户ID', status: 'mapped', evidence: 'top_candidate', samples: [], hasValueMapping: false },
+      { subrule: '主机登录', field: 'uid', standard: '', status: 'unmatched', evidence: '', samples: [], hasValueMapping: false },
+      { subrule: '告警', field: 'src_ip', standard: '', status: 'unmatched', evidence: '', samples: [], hasValueMapping: false },
+      { subrule: '告警', field: 'alert_user', standard: '', status: 'unmatched', evidence: '', samples: [], hasValueMapping: false },
+    ],
+    standards: [
+      { system: '源地址', fieldName: 'src_address' },
+      { system: '用户ID', fieldName: 'user_id' },
+      { system: '目的地址', fieldName: 'dst_address' },
+    ],
+    reserved: [],
+    summary: { total: 5, matched: 2, unmatched: 3 },
+  }
+}
+
+test('#8 占用镜像：全局 first-wins；草稿折入——清占用者即释放、草稿 set 跨子规则添占用', () => {
+  const { exports } = loadClient()
+  const { occupancyOf } = exports.__testables
+  const model = replaceModelFixture()
+
+  assert.deepEqual(occupancyOf(model, []), {
+    源地址: { subrule: '主机登录', field: 'src_ip' },
+    用户ID: { subrule: '主机登录', field: 'user' },
+  })
+
+  // 草稿清掉占用者 → 释放（镜像预判「确认后不再冲突」的依据）
+  assert.equal(occupancyOf(model, [{ subrule: '主机登录', field: 'user', action: 'clear' }])['用户ID'], undefined)
+
+  // 草稿 set 在另一子规则添占用 → 全局镜像必须看到（技能占用守卫吃整个 config）
+  assert.deepEqual(
+    occupancyOf(model, [
+      { subrule: '主机登录', field: 'user', action: 'clear' },
+      { subrule: '告警', field: 'alert_user', action: 'set', standard: '用户ID' },
+    ])['用户ID'],
+    { subrule: '告警', field: 'alert_user' },
+  )
+})
+
+test('#8 冲突判定：占用者非本行才冲突；同名跨子规则放行（对齐技能 occupant != hit_index 只比原始字段名）', () => {
+  const { exports } = loadClient()
+  const { conflictOf } = exports.__testables
+  const model = replaceModelFixture()
+
+  // uid 选 用户ID：被 user 占用 → 冲突
+  assert.deepEqual(conflictOf(model, [], '主机登录', 'uid', '用户ID'), { subrule: '主机登录', field: 'user' })
+  // user 重设 用户ID（占用者是自己）→ 不冲突（技能语义：occupant == hit_index 放行）
+  assert.equal(conflictOf(model, [], '主机登录', 'user', '用户ID'), null)
+  // 同名跨子规则：告警的 src_ip 选 源地址，占用者（主机的 src_ip）与其同名 → 技能语义放行
+  assert.equal(conflictOf(model, [], '告警', 'src_ip', '源地址'), null)
+  // 未占用的目标 → 无冲突
+  assert.equal(conflictOf(model, [], '主机登录', 'uid', '目的地址'), null)
+  // 草稿折入：占用者已被草稿清除 → 释放
+  assert.equal(conflictOf(model, [{ subrule: '主机登录', field: 'user', action: 'clear' }], '主机登录', 'uid', '用户ID'), null)
+  // 草稿折入：占用已转移到别的行 → 冲突跟着走
+  assert.deepEqual(
+    conflictOf(model, [
+      { subrule: '主机登录', field: 'user', action: 'clear' },
+      { subrule: '告警', field: 'alert_user', action: 'set', standard: '用户ID' },
+    ], '主机登录', 'uid', '用户ID'),
+    { subrule: '告警', field: 'alert_user' },
+  )
+})
+
+test('#8 确认流：冲突选目标 → 挂起确认（草稿零写入）；确认 → 先清占用者后设新目标两连 edit；取消 → 零写入', async () => {
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 0, ops: [] } }, // openTable → draft.get
+    { ok: true, value: { version: 1, ops: [{ subrule: '主机登录', field: 'user', action: 'clear' }] } }, // 确认 → clear
+    { ok: true, value: { version: 2, ops: [
+      { subrule: '主机登录', field: 'user', action: 'clear' },
+      { subrule: '主机登录', field: 'uid', action: 'set', standard: '用户ID', alias: 'user_id' },
+    ] } }, // 确认 → set
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = replaceModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // 冲突选目标：不进草稿，挂起确认
+  const outcome = exports.__testables.pickStandard(model.basis, model, exports.__testables.getDraftSnapshot().ops,
+    { subrule: '主机登录', field: 'uid' }, { system: '用户ID', fieldName: 'user_id' })
+  assert.equal(outcome, 'confirm')
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'pending')
+  assert.equal(fake.calls.length, 1, '挂起确认期间草稿必须零写入（只有打开面板的 draft.get）')
+
+  // 确认：两连 edit——先清占用者、后设新目标
+  await exports.__testables.confirmReplace()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(fake.calls.length, 3)
+  assert.deepEqual(fake.calls[1].payload, {
+    method: 'draft.edit',
+    payload: { basis: model.basis, op: { subrule: '主机登录', field: 'user', action: 'clear' } },
+  })
+  assert.deepEqual(fake.calls[2].payload, {
+    method: 'draft.edit',
+    payload: { basis: model.basis, op: { subrule: '主机登录', field: 'uid', action: 'set', standard: '用户ID', alias: 'user_id' } },
+  })
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'idle', '确认后确认卡收起')
+  assert.equal(exports.__testables.getDraftSnapshot().version, 2)
+
+  // 无冲突目标：直接进草稿（不经确认框）
+  const before = fake.calls.length
+  const direct = exports.__testables.pickStandard(model.basis, model, exports.__testables.getDraftSnapshot().ops,
+    { subrule: '主机登录', field: 'uid' }, { system: '目的地址', fieldName: 'dst_address' })
+  assert.equal(direct, 'direct')
+  assert.equal(fake.calls.length, before + 1, '无冲突目标直接一次 draft.edit')
+})
+
+test('#8 确认流：取消 → 零写入、状态回 idle；换模型（openTable）重置挂起的确认', async () => {
+  const fake = makeFakeConnection([{ ok: true, value: { version: 0, ops: [] } }])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = replaceModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  exports.__testables.pickStandard(model.basis, model, [],
+    { subrule: '主机登录', field: 'uid' }, { system: '用户ID', fieldName: 'user_id' })
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'pending')
+
+  exports.__testables.cancelReplace()
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'idle')
+  assert.equal(fake.calls.length, 1, '取消后草稿与产物均不变（零写入）')
+
+  // 换模型：挂起的确认属于当时的基准，跨模型一并清
+  exports.__testables.pickStandard(model.basis, model, [],
+    { subrule: '主机登录', field: 'uid' }, { system: '用户ID', fieldName: 'user_id' })
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'pending')
+  exports.__testables.openTable(replaceModelFixture())
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'idle')
+})
+
+test('#8 确认流：clear 步落空（通道错误）→ 不发 set，确认卡回挂起可重试', async () => {
+  // draft.get 成功 → clear 的 draft.edit 信封错误（available=false）
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 0, ops: [] } },
+    { ok: false, error: { code: 'internal', message: '通道打嗝' } },
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = replaceModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  exports.__testables.pickStandard(model.basis, model, [],
+    { subrule: '主机登录', field: 'uid' }, { system: '用户ID', fieldName: 'user_id' })
+  await exports.__testables.confirmReplace()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // 只有 clear 发出；set 不许落成「无 clear 的 set」（占用守卫必拒、标红难懂）
+  assert.equal(fake.calls.length, 2, 'clear 落空时 set 不得发出')
+  assert.equal(fake.calls[1].payload.payload.op.action, 'clear')
+  // 确认卡回挂起：通道恢复后重按确认即重试
+  assert.equal(exports.__testables.getReplaceSnapshot().status, 'pending')
+})
+
+test('#8 确认卡：挂起时列出将变为未映射者与两步说明，确认/取消两键；idle 时渲染 null', () => {
+  const { exports } = loadClient()
+  const { ReplaceConfirmCard } = exports.__testables
+
+  // idle：不占全局面板层
+  assert.equal(ReplaceConfirmCard({ replace: { status: 'idle' } }), null)
+
+  const pending = {
+    status: 'pending',
+    row: { subrule: '主机登录', field: 'uid' },
+    option: { system: '用户ID', fieldName: 'user_id' },
+    victim: { subrule: '主机登录', field: 'user' },
+  }
+  const calls = []
+  const card = ReplaceConfirmCard({ replace: pending, actions: {
+    onConfirm: () => calls.push(['confirm']),
+    onCancel: () => calls.push(['cancel']),
+  } })
+  const text = flattenText(card)
+  // 验收 1：写清「谁的归属会变成未映射」——占用者（子规则+字段名）可见
+  assert.match(text, /替换确认/)
+  assert.match(text, /主机登录/)
+  assert.match(text, /user/)
+  assert.match(text, /用户ID/)
+  assert.match(text, /未映射/)
+  // 两步说明可见（验收 2 的用户可读承诺）
+  assert.match(text, /先清除/)
+  assert.match(text, /再设/)
+  findButton(card, /确认替换/).props.onClick()
+  findButton(card, /取消/).props.onClick()
+  assert.deepEqual(calls, [['confirm'], ['cancel']])
+})
+
+test('#8 全局面板层：确认卡挂 shell.overlay（规格「替换确认走全局面板层」），id 自成一格', () => {
+  const { state } = (() => {
+    const { exports } = loadClient()
+    const clientState = { injectedKeys: [], registrations: [] }
+    const ctx = {
+      slots: {
+        inject(key, callback) { clientState.injectedKeys.push(key); return callback() },
+        register(options, component) { clientState.registrations.push({ options, component }) },
+      },
+    }
+    exports.apply(ctx)
+    return { state: clientState }
+  })()
+  assert.ok(state.injectedKeys.includes('shell.overlay'), '应在 shell.overlay 注入确认卡')
+  const overlay = state.registrations.find((row) => row.options.name === 'shell.overlay')
+  assert.ok(overlay, 'shell.overlay 应有一次注册')
+  assert.equal(overlay.options.id, 'parser-mapping-replace-confirm', 'fresh id 加在浮层旁，不顶替宿主条目')
+  assert.equal(typeof overlay.component, 'function')
+})
+
+test('#8 下拉不可误选：被占用的目标带「已被占用」徽标（title 点名占用者），未占用不带', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = replaceModelFixture()
+  const tree = ReviewTableBody({
+    model,
+    ui: { ...DRAFT_UI, subrule: '主机登录', editing: '主机登录|uid', editQuery: '' },
+    actions: noOpActions(),
+    draft: { available: true, version: 0, ops: [] },
+  })
+  const options = findAll(tree, (node) => node.type === 'button' && node.props.className === 'p2p-editopt')
+  const bySystem = Object.fromEntries(options.map((node) => [flattenText(node).split('·')[0].trim(), node]))
+  // 用户ID 被 user 占用、源地址 被 src_ip 占用 → 都带徽标与占用者点名
+  assert.match(flattenText(bySystem['用户ID']), /已被占用/)
+  assert.match(String(bySystem['用户ID'].props.title), /user/, 'title 必须点名占用者（谁的归属会被清）')
+  assert.match(flattenText(bySystem['源地址']), /已被占用/)
+  assert.match(String(bySystem['源地址'].props.title), /src_ip/)
+  // 目的地址 无占用者 → 不带徽标
+  assert.doesNotMatch(flattenText(bySystem['目的地址']), /已被占用/)
+})
+
+test('#8 占用镜像与技能源码形状钉死：first-wins + 非空占用门 + 占用者只比原始字段名（技能演进先红）', async () => {
+  // 技能侧事实（_shared/mapping_apply.py collect_existing_occupants）：
+  // - 只统计 field 非空（且 index 非空）的条目；
+  // - first-wins（occupants.setdefault(key, index)）；
+  // - 占用键经 catalog 归一为规范名。
+  // 插件镜像的对应谓词在 lib/client.js occupancyOf/conflictOf——两侧源码
+  // 形状各取一份，技能侧演进（守卫语义变化）本测试先红，镜像跟着改。
+  const skill = await readFile(new URL('../skills/parser-skills/_shared/mapping_apply.py', import.meta.url), 'utf8')
+  const collect = skill.slice(skill.indexOf('def collect_existing_occupants'))
+  assert.match(collect, /field_value and index/, '技能侧应保留「field 与 index 双非空才占用」的门（形状变了先红）')
+  assert.match(collect, /occupants\.setdefault\(key, index\)/, '技能侧应保留 first-wins 语义')
+
+  const adjust = await readFile(new URL('../skills/parser-skills/field-mapping/scripts/mapping_adjust.py', import.meta.url), 'utf8')
+  assert.match(adjust, /occupant != hit_index/, '技能侧应保留「占用者身份只比原始字段名」的判定（形状变了先红）')
+
+  const client = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+  // 插件镜像：非空门 + first-wins（own-property 判存）+ 同名放行（对齐 occupant != hit_index）
+  assert.match(client, /standard !== '' && !Object\.prototype\.hasOwnProperty\.call\(occupants, standard\)/,
+    '插件镜像应保留「生效归属非空才占用 + first-wins」的谓词')
+  assert.match(client, /if \(occupant\.field === field\) return null/,
+    '插件镜像应保留「占用者与目标同名即放行」的技能语义')
 })

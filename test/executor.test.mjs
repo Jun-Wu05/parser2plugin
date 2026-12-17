@@ -53,6 +53,14 @@ function twoSubruleConfig() {
   ]
 }
 
+/** #8 替换形态：user 持有 用户ID（user_id），uid 未匹配——选中 用户ID 即冲突。 */
+function replaceConfig() {
+  const entry = (index, field = null) => ({ mappings: [], field, sim: field ? true : null, result: [], info: null, entity: field ? '用户' : null, required: false, core: field ? false : null, value: null, index })
+  return [
+    { name: '主机登录', parser: { name: 'kv', tab: '=', delimit: '\\s', filter: [] }, normalize: [entry('user', 'user_id'), entry('uid')], sample: '' },
+  ]
+}
+
 test('bundledSkillPath：随包技能脚本可定位（mapping_adjust.py 真实存在）', () => {
   const script = bundledSkillPath('field-mapping/scripts/mapping_adjust.py')
   assert.ok(existsSync(script), `脚本不存在: ${script}`)
@@ -152,6 +160,56 @@ test('垂直切片：apply 服务 + 真脚本——双子规则链式衔接，�
     assert.equal(byRule['规则B'].find((e) => e.index === 'host_x').field, 'dst_address')
     // 成功后草稿自动丢弃
     assert.deepEqual(draft.get(basis), { version: 0, ops: [] })
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+test('#8 垂直切片：替换两步——真脚本占用守卫下，clear 段先释放、set 段后落位', async () => {
+  const cleanup = []
+  try {
+    const config = makeConfig(cleanup, 'fixture_替换_映射后.json', replaceConfig())
+    const basis = { mapped: config, candidates: join(dirname(config), 'fixture_候选.json'), kind: 'subrules' }
+
+    const draft = createDraftService()
+    // 替换确认落进草稿的形状：清占用者 + 设新目标（同一子规则）
+    draft.edit(basis, { subrule: '主机登录', field: 'user', action: 'clear' })
+    draft.edit(basis, { subrule: '主机登录', field: 'uid', action: 'set', standard: '用户ID' })
+
+    const service = createApplyService({ draft, runAdjust: runSkillScript })
+    const result = await service.apply(basis)
+
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const finalPath = defaultAdjustedOutputPath(config)
+    assert.equal(result.output, finalPath)
+    assert.ok(existsSync(finalPath), '正式产物未落盘')
+    assert.ok(existsSync(result.export), 'Base64 导出未落盘')
+    const product = JSON.parse(readFileSync(finalPath, 'utf8'))
+    const normalize = product[0].normalize
+    assert.equal(normalize.find((e) => e.index === 'user').field, null, '占用者 user 的归属必须被清除（变为未映射）')
+    assert.equal(normalize.find((e) => e.index === 'uid').field, 'user_id', '新目标 uid 必须判给 用户ID')
+    assert.equal(normalize.find((e) => e.index === 'uid').entity, '用户')
+    // 聚合明细：clear 一步 + set 一步都回传（两段各报各的）
+    assert.equal(result.clears.length, 1)
+    assert.equal(result.sets.length, 1)
+    assert.deepEqual(draft.get(basis), { version: 0, ops: [] })
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+test('#8 反证：同一条命令 clear+set 被占用守卫拒（同批 clear 不解锁——两段式存在的理由，技能演进先红）', async () => {
+  const cleanup = []
+  try {
+    const config = makeConfig(cleanup, 'fixture_替换_映射后.json', replaceConfig())
+    const { code, payload } = await runSkillScript({
+      script: 'field-mapping/scripts/mapping_adjust.py',
+      args: ['--input', config, '--target', '主机登录', '--clear', 'user', '--set', 'uid=用户ID'],
+    })
+    assert.equal(code, 1)
+    assert.equal(payload.status, 'error')
+    assert.equal(payload.code, 'mapping_target_occupied', '技能同批 clear 不解锁的硬约束若变化，本测试先红')
+    assert.ok(payload.message.includes('user'), '报错必须点名占用者（行级标红的依据）')
   } finally {
     for (const fn of cleanup) fn()
   }

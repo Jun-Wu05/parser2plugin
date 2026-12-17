@@ -23,12 +23,11 @@ import { createDraftService } from '../lib/draft.js'
 
 test('planCalls：多子规则按首现顺序各成一次调用（--target 一对一收窄）', () => {
   const ops = [
-    { subrule: '规则B', field: 'src_ip', action: 'clear' },
-    { subrule: '规则A', field: 'dst_ip', action: 'set', standard: '目的地址' },
     { subrule: '规则B', field: 'user_id', action: 'set', standard: '用户ID' },
+    { subrule: '规则A', field: 'dst_ip', action: 'set', standard: '目的地址' },
   ]
   assert.deepEqual(planCalls(ops), [
-    { target: '规则B', sets: [{ field: 'user_id', standard: '用户ID' }], clears: ['src_ip'] },
+    { target: '规则B', sets: [{ field: 'user_id', standard: '用户ID' }], clears: [] },
     { target: '规则A', sets: [{ field: 'dst_ip', standard: '目的地址' }], clears: [] },
   ])
 })
@@ -37,21 +36,56 @@ test('planCalls：空草稿 → 空计划（一次脚本调用都不发生）', 
   assert.deepEqual(planCalls([]), [])
 })
 
-test('planCalls：单子规则的 set 与 clear 归并为一次调用，各自保插入序', () => {
+// ---------- #8：两段式展开（全部 clear 调用在前、全部 set 调用在后） ----------
+//
+// 技能硬约束（mapping_schema.md §6）：占用按调整前状态评估、同批 clear
+// 不解锁——同一条命令里的 clear+set 挤在一起，set 的目标若恰好是被清
+// 占用者就必被拒。规格（issue #1 草稿模型）：「应用 = 按『先清除、后
+// 设置』的确定顺序展开成一次或多次脚本调用」。因此混合草稿必须拆成
+// 链上多次调用：clear 段全部执行完，set 段才按累积后的状态评估占用。
+
+test('#8 planCalls：混合草稿拆两段——clear 段在前、set 段在后，段内按首现顺序', () => {
   const ops = [
-    { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址', alias: 'src_address' },
-    { subrule: '规则A', field: 'old_field', action: 'clear' },
     { subrule: '规则A', field: 'dst_ip', action: 'set', standard: '目的地址' },
+    { subrule: '规则B', field: 'user', action: 'clear' },
+    { subrule: '规则A', field: 'old_field', action: 'clear' },
   ]
   assert.deepEqual(planCalls(ops), [
-    {
-      target: '规则A',
-      sets: [
-        { field: 'src_ip', standard: '源地址' },
-        { field: 'dst_ip', standard: '目的地址' },
-      ],
-      clears: ['old_field'],
-    },
+    // 第一段：只带 clear 的调用（段内按首现：user 先于 old_field 入草稿）
+    { target: '规则B', sets: [], clears: ['user'] },
+    { target: '规则A', sets: [], clears: ['old_field'] },
+    // 第二段：只带 set 的调用
+    { target: '规则A', sets: [{ field: 'dst_ip', standard: '目的地址' }], clears: [] },
+  ])
+})
+
+test('#8 planCalls：纯 set / 纯 clear 草稿保持单段（快路径不变，无谓不多拆）', () => {
+  assert.deepEqual(
+    planCalls([
+      { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' },
+      { subrule: '规则A', field: 'dst_ip', action: 'set', standard: '目的地址' },
+    ]),
+    [{ target: '规则A', sets: [{ field: 'src_ip', standard: '源地址' }, { field: 'dst_ip', standard: '目的地址' }], clears: [] }],
+  )
+  assert.deepEqual(
+    planCalls([
+      { subrule: '规则A', field: 'src_ip', action: 'clear' },
+      { subrule: '规则A', field: 'old_field', action: 'clear' },
+    ]),
+    [{ target: '规则A', sets: [], clears: ['src_ip', 'old_field'] }],
+  )
+})
+
+test('#8 planCalls：同子规则先清后设（替换确认的产物形状）拆成两次调用', () => {
+  // 替换确认落进草稿的形状：clear 占用者 + set 新目标，同一子规则。
+  // 必须拆两次——同一条命令里同批 clear 不解锁，set 会被占用守卫拒绝。
+  const ops = [
+    { subrule: '主机登录', field: 'user', action: 'clear' },
+    { subrule: '主机登录', field: 'uid', action: 'set', standard: '用户ID' },
+  ]
+  assert.deepEqual(planCalls(ops), [
+    { target: '主机登录', sets: [], clears: ['user'] },
+    { target: '主机登录', sets: [{ field: 'uid', standard: '用户ID' }], clears: [] },
   ])
 })
 
@@ -143,25 +177,76 @@ function successRunner(log, output = 'D:\\tmp\\产物A_归属调整.json') {
   }
 }
 
-test('apply 服务：单子规则草稿 → 恰一次调用，参数含 --input/--target/--clear/--set', async () => {
+test('apply 服务：纯 set 草稿 → 恰一次调用，参数含 --input/--target/--set', async () => {
   const draft = createDraftService()
   draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
-  draft.edit(BASIS, { subrule: '规则A', field: 'old_field', action: 'clear' })
+  draft.edit(BASIS, { subrule: '规则A', field: 'dst_ip', action: 'set', standard: '目的地址' })
 
   const calls = []
   const service = createApplyService({ draft, runAdjust: successRunner(calls) })
   const result = await service.apply(BASIS)
 
   assert.equal(result.ok, true)
-  assert.equal(result.output, 'D:\\tmp\\产物A_归属调整.json')
-  assert.equal(result.export, 'D:\\tmp\\归属调整配置_20261217_1200.txt')
-  assert.equal(calls.length, 1, '单子规则草稿必须恰好一次脚本调用')
+  assert.equal(calls.length, 1, '单子规则纯 set 草稿必须恰好一次脚本调用')
   assert.deepEqual(calls[0], [
     '--input', 'D:\\tmp\\产物A_映射后.json',
     '--target', '规则A',
-    '--clear', 'old_field',
     '--set', 'src_ip=源地址',
+    '--set', 'dst_ip=目的地址',
   ])
+})
+
+test('#8 apply 服务：同子规则先清后设（替换形状）→ 链上两次调用，clear 在前 set 在后', async () => {
+  // 替换确认落进草稿的形状：clear 占用者 + set 新目标。两段式展开为
+  // 链上两次调用——第一次清（中间产物进临时目录、不出 Base64），第二次
+  // 以第一次的输出为输入设新目标（占用按累积状态评估，已释放即通过）。
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'user', action: 'clear' })
+  draft.edit(BASIS, { subrule: '规则A', field: 'uid', action: 'set', standard: '用户ID' })
+
+  const calls = []
+  const tempDirs = []
+  const runAdjust = async ({ args }) => {
+    calls.push(args)
+    const outputIndex = args.indexOf('--output')
+    const output = outputIndex >= 0 ? args[outputIndex + 1] : 'D:\\tmp\\产物A_归属调整.json'
+    if (calls.length === 1) tempDirs.push(dirname(output))
+    const first = calls.length === 1
+    return {
+      code: 0,
+      payload: {
+        status: 'success',
+        output,
+        export: 'D:\\tmp\\归属调整配置_20261217_1200.txt',
+        sets: first ? [] : [{ field: 'uid', standard: '用户ID', changed: 1, unchanged: 0, previous_values: [] }],
+        clears: first ? [{ field: 'user', cleared: 1, skipped: 0, previous_values: [] }] : [],
+      },
+    }
+  }
+  const service = createApplyService({ draft, runAdjust })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 2, '替换形状必须拆成链上两次调用')
+  // 第一次：clear，中间产物进临时目录不出 Base64
+  assert.deepEqual(calls[0].slice(0, calls[0].indexOf('--output')), [
+    '--input', 'D:\\tmp\\产物A_映射后.json',
+    '--target', '规则A',
+    '--clear', 'user',
+  ])
+  assert.ok(calls[0].includes('--no-export'))
+  const tempOutput = calls[0][calls[0].indexOf('--output') + 1]
+  assert.ok(tempOutput.includes('_归属调整'), '中间产物也走归属调整命名（链式输入兼容）')
+  // 第二次：set，输入是第一次的输出，显式 --output 按技能缺省命名
+  assert.equal(calls[1][calls[1].indexOf('--input') + 1], tempOutput)
+  assert.equal(calls[1][calls[1].indexOf('--target') + 1], '规则A')
+  assert.equal(calls[1][calls[1].indexOf('--output') + 1], 'D:\\tmp\\产物A_映射后_归属调整.json')
+  assert.ok(!calls[1].includes('--no-export'), '末次调用要出 Base64 导出')
+  // 成功后：临时目录清干净、草稿丢弃、聚合明细回传
+  for (const dir of tempDirs) assert.equal(existsSync(dir), false, `临时目录未清理: ${dir}`)
+  assert.deepEqual(draft.get(BASIS), { version: 0, ops: [] })
+  assert.equal(result.sets.length, 1)
+  assert.equal(result.clears.length, 1)
 })
 
 test('apply 服务：成功后该基准的草稿自动丢弃（get 回 v0 空）', async () => {
