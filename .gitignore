@@ -16,3 +16,4 @@ node_modules/
 
 # 本地运行留痕（pytest 输出重定向等）
 .tmp_*.txt
+.pnpm-store/
