@@ -15,11 +15,13 @@
 ```
 package.json              插件包声明（dsh.bundle.patch + dsh.client）
 cordis.patch.yml          bundle 层：把插件自己插进 profile 的插件树
-lib/index.js              host 半：向工具注册表交 parser_mapping_review，向技能注册表挂随包提供方
+lib/index.js              host 半：向工具注册表交 parser_mapping_review，向技能注册表挂随包提供方，挂 /api/p2p 草稿通道
 lib/skills.js             随包技能提供方：把 skills/parser-skills 贡献进 ctx.skills
 lib/mapping-review.js     标准字段映射表的表模型组装：读两份技能产物（映射后 + 候选），零判定
 lib/standard-names.js     标准字段目录资产的展示级反查（英文别名 → 中文名，读技能自带 标准字段.txt）
-lib/client.js             client 半：tool.call.toolview 摘要卡片 + conversation.composer.dock 宽面板
+lib/draft.js              草稿服务：纯内存 Map，带幂等键的操作集 + 单调版本号，按产物基准键控
+lib/rpc.js                RPC 通道：connection.fetch.register 挂 /api/p2p 精确路由，信封与端点分发（deck 先例同款）
+lib/client.js             client 半：tool.call.toolview 摘要卡片 + conversation.composer.dock 宽面板（含行级编辑与草稿接线）
 test/                     插件 seam 测试（node --test，零依赖；fixtures/ 是产物样例）
 skills/parser-skills/     技能正文与脚本（自包含）
   SKILL.md                路由与消歧表
@@ -57,7 +59,7 @@ python -m pytest tests -q
 npm test          # 等价于 node --test --test-isolation=none "test/*.test.mjs"
 ```
 
-当前 **38 passed**（plugin 17 + mapping-review 11 + skills 10，随切片增长）。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。
+当前 **74 passed**（plugin 29 + mapping-review 17 + skills 10 + draft 10 + rpc 8，随切片增长）。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。
 
 技能唯一的第三方依赖是 `openpyxl`（4 处延迟导入），插件零运行时依赖，都不随仓打包 venv/node_modules。
 
@@ -76,7 +78,7 @@ dsh plugin --profile web add <本仓路径>
 - **新装的 bundle 要重启宿主进程才进组合**。`patchReload: live` 只管 profile 自己的用户 patch 文件，不管新装的包。
 - **client 半要刷新页面才进启动图**。刷新之后本插件的改动才能靠重写 `lib/client.js` 触发热替换。
 
-当前状态：`parser_mapping_review` 已接真实数据（#5 只读版）——agent 传「映射后产物 + 候选 JSON」两份路径与产物形态（subrules/config），host 半直接读文件组装表模型（不做判定、不执行脚本、不写产物）：对话里出摘要行（前 5 行映射 + 未匹配数），点「展开表格」在对话下方停靠区打开宽面板——子规则页签、搜索、状态筛选、分页、样例展开（值 + 计数 + 来源）、匹配依据五档白话与图例。改判/清除/草稿/应用在后续切片接上 `mapping_adjust.py`。技能已随包发行：装完插件 agent 即可用 `skill` 工具加载 `parser-skills`（`lib/skills.js`），本地技能目录（`.dsh/skills` 等）按平台优先级遮蔽随包版本。
+当前状态：`parser_mapping_review` 已接真实数据（#5 只读版 + #6 草稿版）——agent 传「映射后产物 + 候选 JSON」两份路径与产物形态（subrules/config），host 半直接读文件组装表模型（不做判定、不执行脚本、不写产物）：对话里出摘要行（前 5 行映射 + 未匹配数），点「展开表格」在对话下方停靠区打开宽面板——子规则页签、搜索、状态筛选、分页、样例展开（值 + 计数 + 来源）、匹配依据五档白话与图例。#6 起宽面板可编辑：行内改判（标准字段下拉可检索、中英文名互通，目标侧的专属链路字段已滤出下拉）与清除即时计入草稿（host 内存服务，跨页面刷新恢复），面板显示草稿版本与已改行数、可整份丢弃；带值映射的行改判禁用并指路枚举取消值映射；置顶灰区按固定顺序展示事件名称/事件级别/日志类型/威胁类型的子规则值与专属链路原因（术语见 GLOSSARY「专属链路字段」）。草稿通道走 `/api/p2p`（deck 插件同款 connection.fetch.register 精确路由），通道挂不上时面板降级只读。应用与落盘在 #7 接上 `mapping_adjust.py`。技能已随包发行：装完插件 agent 即可用 `skill` 工具加载 `parser-skills`（`lib/skills.js`），本地技能目录（`.dsh/skills` 等）按平台优先级遮蔽随包版本。
 
 ## 开发约定
 

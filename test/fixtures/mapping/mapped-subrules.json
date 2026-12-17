@@ -14,11 +14,23 @@
           { "equal": "type=login src_ip=1.2.3.4 dst_ip=10.0.0.1 user=S-1-5-21-100 user_agent=curl/8.0", "type": "EQUAL" }
         ]
       },
-      { "index": "日志类型", "field": "log_type", "entity": "链路", "sim": false, "core": false },
+      { "index": "日志类型", "field": "log_type", "entity": "链路", "sim": false, "core": false, "result": ["主机登录"] },
       { "index": "src_ip", "field": "src_address", "entity": "流量", "sim": true, "core": false },
       { "index": "dst_ip", "field": "dst_address", "entity": "流量", "sim": true, "core": false },
       { "index": "user", "field": "user_id", "entity": "用户", "sim": true, "core": false },
-      { "index": "user_agent", "field": null, "entity": null, "sim": null, "core": null }
+      { "index": "user_agent", "field": null, "entity": null, "sim": null, "core": null },
+      {
+        "index": "threat_type",
+        "field": "threat_type",
+        "entity": "威胁",
+        "sim": true,
+        "core": false,
+        "result": ["暴力破解"],
+        "value": "暴力破解"
+      }
+    ],
+    "parser_filter_tail": [
+      { "fields": { "事件名称": "暴力破解", "事件级别": "提醒" }, "name": "addFields", "id": "" }
     ]
   },
   {
@@ -29,7 +41,35 @@
       { "index": "src_ip", "field": "src_address", "entity": "流量", "sim": true, "core": false },
       { "index": "old_field", "field": "some_field", "entity": "其他", "sim": true, "core": false },
       { "index": "alert_name", "field": null, "entity": null, "sim": null, "core": null },
-      { "index": "http_method", "field": "http_method", "entity": "http协议", "sim": true, "core": false }
+      { "index": "http_method", "field": "http_method", "entity": "http协议", "sim": true, "core": false },
+      {
+        "index": "result_code",
+        "field": "event_result",
+        "entity": "事件",
+        "sim": true,
+        "core": false,
+        "mappings": [ { "mappingType": "EQUAL", "mappingValue": "成功", "orgValue": "0" } ]
+      },
+      {
+        "index": "事件名称",
+        "field": "event_name",
+        "entity": "事件",
+        "sim": true,
+        "core": false,
+        "mappings": [ { "mappingType": "EQUAL", "mappingValue": "可疑登录", "orgValue": "可疑登录" } ],
+        "result": ["可疑登录"],
+        "value": "可疑登录"
+      },
+      {
+        "index": "事件级别",
+        "field": "event_level",
+        "entity": "事件",
+        "sim": true,
+        "core": false,
+        "mappings": [ { "mappingType": "EQUAL", "mappingValue": "2", "orgValue": "提醒" } ],
+        "result": ["提醒"],
+        "value": "2"
+      }
     ]
   }
 ]

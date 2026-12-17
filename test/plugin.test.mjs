@@ -38,10 +38,70 @@ function makeHostCtx() {
 
 test('包声明与插件身份一致', () => {
   assert.equal(host.name, packageJson.name)
-  assert.deepEqual(host.inject, ['tools', 'skills'])
+  assert.deepEqual(host.inject, ['tools', 'skills'], 'connection 不能进顶层 inject（headless 组合会 pending）')
   assert.equal(packageJson.dsh.bundle.patch, './cordis.patch.yml')
   assert.equal(packageJson.dsh.client.platform, 'web')
   assert.equal(packageJson.exports['./client'], './lib/client.js')
+})
+
+test('#6 RPC 通道：connection 就绪时挂上 /api/p2p 精确路由', () => {
+  const { registered, ctx } = makeHostCtx()
+  const fetchCalls = []
+  ctx.connection = {
+    fetch: {
+      register(options) { fetchCalls.push(options) },
+    },
+  }
+  host.apply(ctx)
+
+  assert.equal(registered.length, 1, '工具注册不受通道影响')
+  assert.equal(fetchCalls.length, 1)
+  assert.equal(fetchCalls[0].path, '/api/p2p')
+  assert.deepEqual(fetchCalls[0].methods, ['POST'])
+  assert.equal(typeof fetchCalls[0].fetch, 'function')
+})
+
+test('#6 RPC 通道：ctx.get 主路径也挂上（真回退链两路都通）', () => {
+  const { registered } = makeHostCtx()
+  const fetchCalls = []
+  const ctx = {
+    // 官方 cordis 形态：服务经 ctx.get(name) 取，无直接属性
+    get: (name) => (name === 'connection'
+      ? { fetch: { register: (options) => { fetchCalls.push(options) } } }
+      : undefined),
+    tools: { register: (definition) => { registered.push(definition) } },
+    skills: { registerProvider: () => () => {} },
+  }
+  host.apply(ctx)
+  assert.equal(fetchCalls.length, 1, 'ctx.get 主路径应能挂上通道')
+  assert.equal(fetchCalls[0].path, '/api/p2p')
+})
+
+test('#6 RPC 通道降级：connection 缺失/注册失败不炸插件（工具照常）', () => {
+  // connection 服务整个缺失
+  const bare = makeHostCtx()
+  host.apply(bare.ctx)
+  assert.equal(bare.registered.length, 1, '工具照常注册')
+
+  // connection.fetch.register 抛错（重复注册之外的失败）
+  const throwing = makeHostCtx()
+  throwing.ctx.connection = {
+    fetch: {
+      register() { throw new Error('fetch registry 拒绝') },
+    },
+  }
+  host.apply(throwing.ctx)
+  assert.equal(throwing.registered.length, 1, '工具照常注册')
+
+  // 重复注册算让位（live patch reload 场景），不算失败也不炸
+  const duplicate = makeHostCtx()
+  duplicate.ctx.connection = {
+    fetch: {
+      register() { throw new Error('path already registered') },
+    },
+  }
+  host.apply(duplicate.ctx)
+  assert.equal(duplicate.registered.length, 1)
 })
 
 test('apply 注册出唯一一个工具，名字是 parser_mapping_review', () => {
@@ -540,3 +600,302 @@ function findNode(node, predicate) {
 function findButton(node, pattern) {
   return findNode(node, (item) => item.type === 'button' && pattern.test(flattenText(item)))
 }
+
+// ------------------------------------------------------------ #6 行级编辑
+
+/** #6 契约的可编辑表模型（client 半测试的独立事实源）。 */
+function draftModelFixture() {
+  return {
+    status: 'ok',
+    title: '标准字段映射表',
+    kind: 'subrules',
+    basis: { mapped: 'D:\\tmp\\产物A_映射后.json', candidates: 'D:\\tmp\\产物A_候选.json', kind: 'subrules' },
+    subrules: [{ name: '主机登录_kv_子规则', fieldCount: 3 }],
+    rows: [
+      { subrule: '主机登录_kv_子规则', field: 'src_ip', standard: '源地址', status: 'mapped', evidence: 'top_candidate', samples: [], hasValueMapping: false },
+      { subrule: '主机登录_kv_子规则', field: 'user_agent', standard: '', status: 'unmatched', evidence: '', samples: [], hasValueMapping: false },
+      { subrule: '主机登录_kv_子规则', field: 'proto', standard: '协议', status: 'mapped', evidence: 'existing', samples: [], hasValueMapping: true },
+    ],
+    standards: [
+      { system: '源地址', fieldName: 'src_address' },
+      { system: '目的地址', fieldName: 'dst_address' },
+      { system: '用户ID', fieldName: 'user_id' },
+      { system: '协议', fieldName: 'protocol' },
+    ],
+    reserved: [
+      { subrule: '主机登录_kv_子规则', fields: [
+        { name: '事件名称', value: '暴力破解' },
+        { name: '事件级别', value: '提醒' },
+        { name: '日志类型', value: '主机登录' },
+        { name: '威胁类型', value: '' },
+      ] },
+    ],
+    summary: { total: 3, matched: 2, unmatched: 1 },
+  }
+}
+
+const DRAFT_UI = { subrule: '', search: '', status: '', page: 1, editing: null, editQuery: '' }
+
+/** 带 draft 渲染宽面板。 */
+function draftPanelText(model, ui, draft, actions) {
+  const { exports } = loadClient()
+  const tree = exports.__testables.ReviewTableBody({ model, ui, actions: actions ?? noOpActions(), draft })
+  return flattenText(tree)
+}
+
+test('#6 草稿状态行：版本与已改行数可见，可丢弃', () => {
+  const model = draftModelFixture()
+  const draft = {
+    available: true,
+    version: 3,
+    ops: [
+      { subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID', alias: 'user_id' },
+      { subrule: '主机登录_kv_子规则', field: 'user_agent', action: 'set', standard: '源地址', alias: 'src_address' },
+    ],
+  }
+  const text = draftPanelText(model, DRAFT_UI, draft)
+  assert.match(text, /草稿 v3/)
+  assert.match(text, /已改 2 项/)
+  assert.match(text, /丢弃草稿/)
+
+  // 无操作：丢弃按钮禁用（无可丢）
+  const { exports } = loadClient()
+  const emptyTree = exports.__testables.ReviewTableBody({
+    model, ui: DRAFT_UI, actions: noOpActions(), draft: { available: true, version: 0, ops: [] },
+  })
+  const discardBtn = findButton(emptyTree, /丢弃草稿/)
+  assert.ok(discardBtn)
+  assert.equal(discardBtn.props.disabled, true)
+})
+
+test('#6 草稿操作改写显示：改判行显示草稿值，清除行显示未匹配（草稿标记）', () => {
+  const model = draftModelFixture()
+  const draft = {
+    available: true,
+    version: 2,
+    ops: [
+      { subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'clear' },
+    ],
+  }
+  const tree = loadClient().exports.__testables.ReviewTableBody({ model, ui: DRAFT_UI, actions: noOpActions(), draft })
+  const text = flattenText(tree)
+  // src_ip 被清除 → 显示未匹配并带草稿标记
+  assert.match(text, /src_ip[\s\S]*?未匹配[\s\S]*?草稿/)
+
+  // 改回原值的操作（effective = 模型原值）不计入已改
+  const ops2 = [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '源地址', alias: 'src_address' }]
+  assert.equal(loadClient().exports.__testables.changedCount(model, ops2), 0)
+  assert.equal(loadClient().exports.__testables.changedCount(model, draft.ops), 1)
+})
+
+test('#6 置顶灰区：四字段按序给值给原因，跟子规则页签联动', () => {
+  const model = draftModelFixture()
+  // 选定子规则页签：灰区展开给该子规则的值
+  const text = draftPanelText(model, { ...DRAFT_UI, subrule: '主机登录_kv_子规则' }, { available: true, version: 0, ops: [] })
+  // 四字段名 + 值 + 不可调整原因
+  for (const name of ['事件名称', '事件级别', '日志类型', '威胁类型']) assert.match(text, new RegExp(name))
+  assert.match(text, /暴力破解/)
+  assert.match(text, /提醒/)
+  assert.match(text, /主机登录/)
+  assert.match(text, /未标注/) // 威胁类型无值
+  assert.match(text, /不可调整|专属链路/)
+  // 「未标注」字段也显示专属链路原因（定案：各自给原因）
+  const threatPart = text.slice(text.indexOf('威胁类型'), text.indexOf('威胁类型') + 120)
+  assert.match(threatPart, /威胁类型链路持有/)
+
+  // 顺序：事件名称 在 事件级别 在 日志类型 在 威胁类型 之前
+  const order = ['事件名称', '事件级别', '日志类型', '威胁类型'].map((n) => text.indexOf(n))
+  assert.ok(order[0] < order[1] && order[1] < order[2] && order[2] < order[3], `灰区固定顺序，实际位置 ${order}`)
+
+  // 「全部」页签：灰区收起为一行说明
+  const all = draftPanelText(model, DRAFT_UI, { available: true, version: 0, ops: [] })
+  assert.match(all, /专属链路字段（事件名称\/事件级别\/日志类型\/威胁类型）不参与改判与清除/)
+})
+
+test('#6 下拉检索：中英文名互通（matchStandard 两列都匹配）', () => {
+  const { exports } = loadClient()
+  const { matchStandard } = exports.__testables
+  const standards = draftModelFixture().standards
+  // 中文系统名命中
+  assert.equal(matchStandard({ system: '源地址', fieldName: 'src_address' }, '源'), true)
+  // 英文字段名命中（大小写不敏感）
+  assert.equal(matchStandard({ system: '源地址', fieldName: 'src_address' }, 'SRC_'), true)
+  assert.equal(matchStandard({ system: '源地址', fieldName: 'src_address' }, 'dst'), false)
+  // 空查询全匹配
+  assert.equal(matchStandard({ system: '协议', fieldName: 'protocol' }, ''), true)
+})
+
+test('#6 行内编辑：下拉打开时按查询过滤出选项，点选/清除经 actions 上抛', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const calls = []
+  const actions = {
+    ...noOpActions(),
+    onEditRow: (rowKey) => calls.push(['open', rowKey]),
+    onEditQuery: (q) => calls.push(['query', q]),
+    onPickStandard: (row, option) => calls.push(['pick', row.field, option.system, option.fieldName]),
+    onClearRow: (row) => calls.push(['clear', row.field]),
+  }
+  const draft = { available: true, version: 0, ops: [] }
+
+  // 非编辑态：已映射行有改判/清除，未匹配行只有改判（无清除）——
+  // 未匹配行无可清归属，技能 clear 会整单拒绝（mapping_not_found）
+  const idleTree = ReviewTableBody({ model, ui: DRAFT_UI, actions, draft })
+  const idleRows = viewRowsOf(idleTree)
+  const srcRow = idleRows.find((row) => flattenText(row).includes('src_ip'))
+  assert.ok(findButton(srcRow, /^清除$/), '已映射行（src_ip）应有清除按钮')
+  const unmatchedRow = idleRows.find((row) => flattenText(row).includes('user_agent'))
+  assert.equal(findButton(unmatchedRow, /^清除$/), null, '未匹配行（user_agent）不应有清除按钮')
+
+  // 已映射行清除直接上抛
+  findButton(srcRow, /^清除$/).props.onClick()
+
+  // 带值映射行：改判按钮 disabled 并在 title 指路（供能性镜像，裁决在技能）
+  const protoRow = idleRows.find((row) => flattenText(row).includes('proto'))
+  const protoEdit = findButton(protoRow, /^改判$/)
+  assert.ok(protoEdit, 'proto 行应有改判按钮')
+  assert.equal(protoEdit.props.disabled, true, '带值映射行的改判按钮应禁用')
+  assert.match(protoEdit.props.title, /先取消值映射/)
+  assert.notEqual(findButton(protoRow, /^清除$/), null, '带值映射行的清除仍可用（技能 clear 不拒）')
+
+  // 编辑态：下拉打开 + 查询 src_：只剩 源地址（dst_address 不含）
+  const tree = ReviewTableBody({
+    model, ui: { ...DRAFT_UI, editing: '主机登录_kv_子规则|src_ip', editQuery: 'src_' },
+    actions, draft,
+  })
+  const text = flattenText(tree)
+  assert.match(text, /源地址/)
+  assert.doesNotMatch(text, /目的地址/)
+  assert.doesNotMatch(text, /用户ID/)
+
+  // 选项点选上抛
+  const pick = findButton(tree, /src_address/)
+  assert.ok(pick, '选项应有英文名可见')
+  pick.props.onClick()
+  assert.deepEqual(calls.filter((c) => c[0] !== 'open' && c[0] !== 'query'), [
+    ['clear', 'src_ip'],
+    ['pick', 'src_ip', '源地址', 'src_address'],
+  ])
+})
+
+/** 表格里的全部 <tr> 行（跳过表头）。 */
+function viewRowsOf(tree) {
+  return findAll(tree, (node) => node.type === 'tr' && findAll(node, (child) => child.type === 'td').length > 0)
+}
+
+test('#6 带值映射的行：改判禁用并指路，清除仍可用', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const tree = ReviewTableBody({
+    model, ui: { ...DRAFT_UI, editing: '主机登录_kv_子规则|proto', editQuery: '' },
+    actions: noOpActions(), draft: { available: true, version: 0, ops: [] },
+  })
+  // 编辑态下带值映射行：不渲染检索输入，只指路（供能性镜像）
+  const inputs = findAll(tree, (node) => node.type === 'input')
+  assert.equal(inputs.filter((node) => node.props?.['data-edit-field'] === 'proto').length, 0)
+  const text = flattenText(tree)
+  assert.match(text, /已带值映射[\s\S]*?先取消值映射/)
+  // 清除按钮仍在（技能 clear 不拒带值映射行）
+  const protoRow = findNode(tree, (node) => node.type === 'tr' && flattenText(node).includes('proto'))
+  assert.ok(protoRow)
+  assert.match(flattenText(protoRow), /清除/)
+})
+
+test('#6 草稿服务不可用：面板降级只读，给出提示，不渲染编辑控件', () => {
+  const model = draftModelFixture()
+  const text = draftPanelText(model, DRAFT_UI, { available: false, version: 0, ops: [] })
+  assert.match(text, /草稿服务不可用/)
+  // 只读形态与 #5 一致：纯文本标准字段列
+  assert.match(text, /源地址/)
+
+  // draft 缺省（历史模型/旧会话回放）同样是只读形态
+  const legacy = draftPanelText(model, DRAFT_UI, undefined)
+  assert.match(legacy, /源地址/)
+})
+
+// -------------------------------------------------- #6 RPC 桥（client → host）
+
+/** 假 connection 服务：记录 rpc.call 的全部参数，按脚本回放响应。 */
+function makeFakeConnection(script = []) {
+  const calls = []
+  const queue = [...script]
+  return {
+    calls,
+    connection: {
+      rpc: {
+        call: async (carrier, channel, payload) => {
+          calls.push({ carrier, channel, payload })
+          const reply = queue.shift() ?? { ok: true, value: { version: 0, ops: [] } }
+          return reply
+        },
+      },
+    },
+  }
+}
+
+function applyClientWithConnection(connection) {
+  const { exports } = loadClient()
+  const state = { injectedKeys: [], registrations: [] }
+  const ctx = {
+    slots: {
+      inject(key, callback) { state.injectedKeys.push(key); return callback() },
+      register(options, component) { state.registrations.push({ options, component }) },
+    },
+    get: (name) => (name === 'connection' ? connection : undefined),
+  }
+  exports.apply(ctx)
+  return exports
+}
+
+test('#6 RPC 桥：打开面板即 draft.get，编辑/丢弃走对应端点（通道名与信封钉死）', async () => {
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 2, ops: [{ subrule: 'r', field: 'f', action: 'clear' }] } },
+    { ok: true, value: { version: 3, ops: [] } },
+    { ok: true, value: { version: 0, ops: [] } },
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = draftModelFixture()
+
+  // 打开面板 → 载体 '/api'、通道 'p2p'、端点 draft.get、payload 是 basis
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(fake.calls.length, 1)
+  assert.deepEqual(
+    [fake.calls[0].carrier, fake.calls[0].channel],
+    ['/api', 'p2p'],
+    'client 半的通道名必须与 host 半 lib/rpc.js 的 RPC_ROUTE 同源',
+  )
+  assert.deepEqual(fake.calls[0].payload, { method: 'draft.get', payload: model.basis })
+  assert.equal(exports.__testables.getDraftSnapshot().version, 2)
+
+  // 编辑 → draft.edit，op 完整上抛
+  await exports.__testables.editDraftOp(model.basis, { subrule: 'r2', field: 'src_ip', action: 'set', standard: '源地址', alias: 'src_address' })
+  assert.equal(fake.calls.length, 2)
+  assert.deepEqual(fake.calls[1].payload, {
+    method: 'draft.edit',
+    payload: { basis: model.basis, op: { subrule: 'r2', field: 'src_ip', action: 'set', standard: '源地址', alias: 'src_address' } },
+  })
+  assert.equal(exports.__testables.getDraftSnapshot().version, 3)
+
+  // 丢弃 → draft.discard
+  await exports.__testables.discardDraft(model.basis)
+  assert.equal(fake.calls.length, 3)
+  assert.deepEqual(fake.calls[2].payload, { method: 'draft.discard', payload: model.basis })
+})
+
+test('#6 RPC 桥降级：connection 缺失或调用失败 → available=false，不炸', async () => {
+  const exports = applyClientWithConnection(undefined)
+  const model = draftModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(exports.__testables.getDraftSnapshot().available, false)
+
+  // 调用失败的降级：ok:false 信封 → available=false + 错误文案
+  const failing = makeFakeConnection([{ ok: false, error: { code: 'internal', message: 'unknown endpoint' } }])
+  const exports2 = applyClientWithConnection(failing.connection)
+  exports2.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(exports2.__testables.getDraftSnapshot().available, false)
+})
