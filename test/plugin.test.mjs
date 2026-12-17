@@ -104,6 +104,25 @@ test('#6 RPC 通道降级：connection 缺失/注册失败不炸插件（工具�
   assert.equal(duplicate.registered.length, 1)
 })
 
+test('#7 应用接线：draft.apply 端点经真实装配可达（空草稿短路，不碰解释器）', async () => {
+  const { ctx } = makeHostCtx()
+  const fetchCalls = []
+  ctx.connection = { fetch: { register(options) { fetchCalls.push(options) } } }
+  host.apply(ctx)
+
+  const routeFetch = fetchCalls[0].fetch
+  const basis = { mapped: 'D:\\tmp\\产物A_映射后.json', candidates: 'D:\\tmp\\产物A_候选.json', kind: 'subrules' }
+  const response = await routeFetch(new Request('http://host/api/p2p', {
+    method: 'POST',
+    body: JSON.stringify({ type: 'client-request', rpcId: 'r-1', payload: { method: 'draft.apply', payload: basis } }),
+  }))
+  const body = await response.json()
+  assert.equal(body.type, 'server-response')
+  assert.equal(body.result.ok, true, '信封层 ok：空草稿是业务结果')
+  assert.equal(body.result.value.ok, false)
+  assert.equal(body.result.value.code, 'draft-empty')
+})
+
 test('apply 注册出唯一一个工具，名字是 parser_mapping_review', () => {
   const { registered, ctx } = makeHostCtx()
   host.apply(ctx)
@@ -898,4 +917,198 @@ test('#6 RPC 桥降级：connection 缺失或调用失败 → available=false，
   exports2.__testables.openTable(model)
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(exports2.__testables.getDraftSnapshot().available, false)
+})
+
+// ------------------------------------------------------------ #7 应用（client 半）
+
+test('#7 应用按钮：有改动可用，无改动/应用中禁用，点击经 actions 上抛', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const calls = []
+  const actions = { ...noOpActions(), onApply: () => calls.push(['apply']) }
+  const draft = {
+    available: true,
+    version: 2,
+    ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'clear' }],
+  }
+
+  const tree = ReviewTableBody({ model, ui: DRAFT_UI, actions, draft, apply: { status: 'idle' } })
+  const btn = findButton(tree, /应用草稿/)
+  assert.ok(btn, '草稿状态行应有「应用草稿」按钮')
+  assert.equal(btn.props.disabled, false)
+  btn.props.onClick()
+  assert.deepEqual(calls, [['apply']])
+
+  // 无改动：禁用（无可应用）
+  const emptyTree = ReviewTableBody({
+    model, ui: DRAFT_UI, actions, draft: { available: true, version: 0, ops: [] }, apply: { status: 'idle' },
+  })
+  assert.equal(findButton(emptyTree, /应用草稿/).props.disabled, true)
+
+  // 应用中：按钮变「应用中…」并禁用（防重复提交）
+  const applyingTree = ReviewTableBody({ model, ui: DRAFT_UI, actions, draft, apply: { status: 'applying' } })
+  const applyingBtn = findButton(applyingTree, /应用中/)
+  assert.ok(applyingBtn, '应用中应有可见状态')
+  assert.equal(applyingBtn.props.disabled, true)
+})
+
+test('#7 成功卡片：两个产物路径可见 + 旧产物不变提示，可关闭', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const calls = []
+  const actions = { ...noOpActions(), onDismissApply: () => calls.push(['dismiss']) }
+  const apply = {
+    status: 'success',
+    output: 'D:\\tmp\\产物A_映射后_归属调整.json',
+    export: 'D:\\tmp\\归属调整配置_20261217_1200.txt',
+  }
+  const text = flattenText(ReviewTableBody({
+    model, ui: DRAFT_UI, actions,
+    draft: { available: true, version: 0, ops: [] },
+    apply,
+  }))
+  assert.match(text, /已生成正式产物/)
+  assert.match(text, /产物A_映射后_归属调整\.json/)
+  assert.match(text, /归属调整配置_20261217_1200\.txt/)
+  assert.match(text, /旧产物不变/)
+
+  findButton(ReviewTableBody({ model, ui: DRAFT_UI, actions, draft: { available: true, version: 0, ops: [] }, apply }), /知道了/).props.onClick()
+  assert.deepEqual(calls, [['dismiss']])
+})
+
+test('#7 拒绝标红：错误码/原因/去处可见，被拒行标红（其余行不标），可清除标红', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const calls = []
+  const actions = { ...noOpActions(), onDismissApply: () => calls.push(['dismiss']) }
+  const draft = {
+    available: true,
+    version: 1,
+    ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID', alias: 'user_id' }],
+  }
+  const apply = {
+    status: 'rejected',
+    code: 'mapping_target_occupied',
+    message: '标准字段「用户ID」已被原始字段「other」占用',
+    rows: [{ subrule: '主机登录_kv_子规则', field: 'src_ip' }],
+    guidance: '先单独清除占用者的标注、或更换目标',
+  }
+  const tree = ReviewTableBody({ model, ui: DRAFT_UI, actions, draft, apply })
+  const text = flattenText(tree)
+  assert.match(text, /应用被拒/)
+  assert.match(text, /mapping_target_occupied/)
+  assert.match(text, /已被原始字段「other」占用/)
+  assert.match(text, /先单独清除占用者/)
+
+  // 被拒行标红；未涉及的行不标
+  const rows = viewRowsOf(tree)
+  const srcRow = rows.find((row) => flattenText(row).includes('src_ip'))
+  const otherRow = rows.find((row) => flattenText(row).includes('user_agent'))
+  assert.match(srcRow.props.className, /p2p-row-rejected/)
+  assert.ok(!/p2p-row-rejected/.test(otherRow.props.className ?? ''), '未涉及行不应标红')
+
+  // 清除标红（草稿保留，用户改一处再试）
+  findButton(tree, /清除标红/).props.onClick()
+  assert.deepEqual(calls, [['dismiss']])
+})
+
+test('#7 RPC 桥：应用走 draft.apply 端点，成功后回读草稿（v0 空）', async () => {
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 1, ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'clear' }] } },
+    { ok: true, value: { ok: true, output: 'D:\\tmp\\产物A_映射后_归属调整.json', export: 'D:\\tmp\\归属调整配置_20261217_1200.txt', sets: [], clears: [] } },
+    { ok: true, value: { version: 0, ops: [] } },
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = draftModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  await exports.__testables.applyDraft(model.basis)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  assert.equal(fake.calls[1].payload.method, 'draft.apply')
+  assert.deepEqual(fake.calls[1].payload.payload, model.basis)
+  assert.equal(exports.__testables.getApplySnapshot().status, 'success')
+  // 成功后 host 已丢弃草稿——client 回读刷新到 v0
+  assert.deepEqual(exports.__testables.getDraftSnapshot(), { available: true, version: 0, ops: [], error: '' })
+})
+
+test('#7 RPC 桥：拒绝回包进 apply 状态（标红行原样保留），草稿不动', async () => {
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 1, ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'clear' }] } },
+    { ok: true, value: { ok: false, code: 'mapping_not_found', message: '目标字段「src_ip」没有可清除的归属映射标注', rows: [{ subrule: '主机登录_kv_子规则', field: 'src_ip' }], guidance: '目标行本无可清' } },
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = draftModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  await exports.__testables.applyDraft(model.basis)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const snapshot = exports.__testables.getApplySnapshot()
+  assert.equal(snapshot.status, 'rejected')
+  assert.equal(snapshot.code, 'mapping_not_found')
+  assert.deepEqual(snapshot.rows, [{ subrule: '主机登录_kv_子规则', field: 'src_ip' }])
+  // 草稿保留：版本与操作原样
+  assert.equal(exports.__testables.getDraftSnapshot().version, 1)
+})
+
+test('#7 apply 状态：通道不在 → 错误态不炸；换模型（openTable）重置', async () => {
+  const exports = applyClientWithConnection(undefined)
+  const model = draftModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  await exports.__testables.applyDraft(model.basis)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(exports.__testables.getApplySnapshot().status, 'error')
+
+  // 换模型：apply 状态归位 idle（应用结果属于当时的基准，跨模型无意义）
+  exports.__testables.openTable(draftModelFixture())
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(exports.__testables.getApplySnapshot().status, 'idle')
+})
+
+test('#7 竞态守卫：应用成功的迟到回读不覆盖换模型后的面板草稿', async () => {
+  const modelA = draftModelFixture()
+  const modelB = { ...draftModelFixture(), basis: { mapped: 'D:\\tmp\\产物B_映射后.json', candidates: 'D:\\tmp\\产物B_候选.json', kind: 'subrules' } }
+  const calls = []
+  let release = null
+  const queue = [
+    { ok: true, value: { version: 1, ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'clear' }] } }, // A 打开 → draft.get
+    { ok: true, value: { ok: true, output: 'D:\\tmp\\产物A_归属调整.json', export: 'D:\\tmp\\e.txt', sets: [], clears: [] } }, // A 应用
+    { ok: true, value: { version: 2, ops: [] } }, // B 打开 → draft.get
+  ]
+  const fake = {
+    calls,
+    connection: {
+      rpc: {
+        call: async (carrier, channel, payload) => {
+          calls.push(payload)
+          // A 应用成功后的回读（第 3 次调用）挂起，等测试手动放行——模拟脚本执行期间用户换了表
+          if (calls.length === 3) {
+            return new Promise((resolve) => { release = resolve })
+          }
+          return queue.shift()
+        },
+      },
+    },
+  }
+  const exports = applyClientWithConnection(fake.connection)
+
+  exports.__testables.openTable(modelA)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await exports.__testables.applyDraft(modelA.basis) // 第 2 次调用完成；第 3 次（回读）挂起中
+  exports.__testables.openTable(modelB) // 用户换表：B 的 draft.get 立即回包 v2
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(exports.__testables.getDraftSnapshot().version, 2, '换表后面板应显示 B 的草稿 v2')
+
+  // A 的迟到回读放行（v9）：必须被守卫丢弃，不得覆盖 B 的草稿状态
+  release({ ok: true, value: { version: 9, ops: [] } })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(exports.__testables.getDraftSnapshot().version, 2, '旧基准的迟到回包必须被丢弃')
 })
