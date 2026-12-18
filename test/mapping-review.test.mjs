@@ -15,7 +15,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -23,7 +25,8 @@ import {
   buildDisplayNameMap,
   loadDisplayNameMap,
 } from '../lib/standard-names.js'
-import { mergeValueSamples } from '../lib/mapping-review.js'
+import { mergeValueSamples, reviewFromPaths } from '../lib/mapping-review.js'
+import { loadEventCatalog } from '../lib/event-catalog.js'
 
 import * as host from '../lib/index.js'
 import { fixtureArgs } from './fixtures/mapping/args.mjs'
@@ -72,7 +75,7 @@ test('execute 读两份产物组装表模型：行身份=原始字段名，排�
   )
   // 事件名称/事件级别是链路持有字段，同样不进表（fixture 第二条子规则已带标注条目）
   assert.equal(value.rows.some((row) => row.field === '事件名称' || row.field === '事件级别'), false)
-  assert.deepEqual(value.summary, { total: 10, matched: 8, unmatched: 2 })
+  assert.deepEqual(value.summary, { total: 10, matched: 8, unmatched: 2, eventsPending: 2 })
 })
 
 test('摘要行：前 5 行映射 + 未匹配数，第 6 行不进摘要', async () => {
@@ -164,7 +167,7 @@ test('config kind：normalize 嵌在任意深度的 dict 里也要读到（与�
   assert.equal(srcRow.status, 'mapped')
   assert.equal(srcRow.evidence, 'top_candidate')
   assert.equal(value.rows.some((row) => row.field === 'original_log'), false)
-  assert.deepEqual(value.summary, { total: 2, matched: 1, unmatched: 1 })
+  assert.deepEqual(value.summary, { total: 2, matched: 1, unmatched: 1, eventsPending: 1 })
 })
 
 test('目录资产解析：容忍 BOM，按 TSV 取出系统属性名称与字段名称', () => {
@@ -320,4 +323,90 @@ test('#6 reserved：灰区四字段跟随子规则给值，固定顺序 事件�
   // 日志类型条目缺失 → 未标注（json 白板子规则没有日志类型 normalize 条目）
   assert.equal(jsonByName['日志类型'].value, '')
   assert.equal(jsonByName['威胁类型'].value, '')
+})
+
+// ------------------------------------------------------------ #10 事件标注
+
+test('#10 events：每条子规则的事件标注事实进模型（名称/级别/待确认三态）', async () => {
+  const tool = registerTool()
+  const value = await tool.execute(fixtureArgs())
+  assert.ok(Array.isArray(value.events))
+  assert.equal(value.events.length, 2, 'fixture 有 2 条子规则，各一行')
+
+  const byName = Object.fromEntries(value.events.map((item) => [item.subrule, item]))
+
+  // 告警子规则：normalize 条目里有事件名称（可疑登录）——不在 22 名单内，
+  // 值与判定状态分开陈述：pendingReason='invalid'（原值如实展示）
+  const json = byName['告警_json_子规则']
+  assert.equal(json.eventName, '可疑登录')
+  assert.equal(json.eventLevel, '提醒')
+  assert.equal(json.pending, true)
+  assert.equal(json.pendingReason, 'invalid')
+  assert.equal(json.prevEventName, '可疑登录')
+
+  // 主机登录子规则：addFields 绑定对（事件名称=暴力破解）——同样不在
+  // 22 名单内（fixture 故意的：真实世界收口后确实会出现名单外残留），
+  // 读值优先 addFields 绑定（技能 read_entity_event_name 同款优先级）
+  const kv = byName['主机登录_kv_子规则']
+  assert.equal(kv.eventName, '暴力破解')
+  assert.equal(kv.eventLevel, '提醒')
+  assert.equal(kv.pending, true)
+  assert.equal(kv.pendingReason, 'invalid')
+})
+
+test('#10 events：22 名单内的合法标注 → pending=false（有效标注态）', async () => {
+  // 用锚点值把告警子规则的 normalize 事件名称换成名单内值（终端告警）
+  const anchor = await loadEventCatalog()
+  assert.equal(anchor.levelOf('终端告警'), '提醒')
+  const doc = JSON.parse(await readFile(new URL('./fixtures/mapping/mapped-subrules.json', import.meta.url), 'utf8'))
+  const entry = doc[1].normalize.find((item) => item.index === '事件名称')
+  entry.result = ['终端告警']
+  entry.value = '终端告警'
+  entry.mappings = [{ mappingType: 'EQUAL', mappingValue: '终端告警', orgValue: '终端告警' }]
+  const dir = await mkdtemp(join(tmpdir(), 'p2p-events-'))
+  const path = join(dir, 'mapped-subrules.json')
+  await writeFile(path, JSON.stringify(doc), 'utf8')
+  try {
+    const value = await reviewFromPaths({ mapped: path, candidates: fixtureArgs().candidates, kind: 'subrules' })
+    const json = value.events.find((item) => item.subrule === '告警_json_子规则')
+    assert.equal(json.eventName, '终端告警')
+    assert.equal(json.eventLevel, '提醒')
+    assert.equal(json.pending, false)
+    assert.equal(json.pendingReason, '')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#10 events：缺事件名称 → pendingReason=missing（判定失败、宁缺勿错）', async () => {
+  const doc = JSON.parse(await readFile(new URL('./fixtures/mapping/mapped-subrules.json', import.meta.url), 'utf8'))
+  doc[1].normalize = doc[1].normalize.filter((item) => item.index !== '事件名称' && item.index !== '事件级别')
+  const dir = await mkdtemp(join(tmpdir(), 'p2p-events-'))
+  const path = join(dir, 'mapped-subrules.json')
+  await writeFile(path, JSON.stringify(doc), 'utf8')
+  try {
+    const value = await reviewFromPaths({ mapped: path, candidates: fixtureArgs().candidates, kind: 'subrules' })
+    const json = value.events.find((item) => item.subrule === '告警_json_子规则')
+    assert.equal(json.eventName, '')
+    assert.equal(json.eventLevel, '')
+    assert.equal(json.pending, true)
+    assert.equal(json.pendingReason, 'missing')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('#10 eventCatalog：22 分类名单与级别联动数据进模型（插件不复制绑定表）', async () => {
+  const tool = registerTool()
+  const value = await tool.execute(fixtureArgs())
+  assert.ok(Array.isArray(value.eventCatalog.threat))
+  assert.ok(Array.isArray(value.eventCatalog.nonThreat))
+  assert.equal(value.eventCatalog.threat.length, 6)
+  assert.equal(value.eventCatalog.nonThreat.length, 16)
+  // 级别常量随 catalog 数据过 wire（client 半从数据派生 levelOf，不过函数）
+  assert.equal(value.eventCatalog.threatLevel, '提醒')
+  assert.equal(value.eventCatalog.nonThreatLevel, '信息')
+  // 事件行状态对照目录：合法名 → 已标注
+  assert.equal(value.events.find((item) => item.subrule === '告警_json_子规则').pending, true)
+  assert.equal(value.events.find((item) => item.subrule === '告警_json_子规则').pendingReason, 'invalid')
 })

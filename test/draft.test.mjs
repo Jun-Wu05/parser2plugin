@@ -114,3 +114,49 @@ test('坏形状大声失败：未知 action / set 缺标准字段 / 缺行身份
   assert.throws(() => service.edit({ mapped: '', candidates: 'c', kind: 'subrules' }, clearOp('r1', 'f')), /mapped/)
   assert.throws(() => service.edit(null, clearOp('r1', 'f')), /basis/)
 })
+
+// ------------------------------------------------------------ #10 事件操作
+
+/** 事件标注操作（setEvent）的最小形状：键 = 子规则（一条子规则一个事件名称）。 */
+function setEventOp(subrule, eventName, prevEventName) {
+  return { subrule, field: '事件名称', action: 'setEvent', eventName, prevEventName }
+}
+
+test('#10 setEvent 首次计入：键=子规则，事件操作与字段操作同草稿共存', () => {
+  const service = createDraftService()
+  service.edit(BASIS_A, setOp('r1', 'src_ip', '源地址', 'src_address'))
+  const result = service.edit(BASIS_A, setEventOp('告警_json_子规则', '终端告警', '可疑登录'))
+  assert.equal(result.version, 2)
+  assert.deepEqual(result.ops, [
+    { subrule: 'r1', field: 'src_ip', action: 'set', standard: '源地址', alias: 'src_address' },
+    { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' },
+  ])
+})
+
+test('#10 setEvent 幂等与替换：同子规则同事件名不 bump，换事件名替换 +1', () => {
+  const service = createDraftService()
+  const first = service.edit(BASIS_A, setEventOp('r1', '终端告警', ''))
+  const again = service.edit(BASIS_A, setEventOp('r1', '终端告警', ''))
+  assert.equal(again.version, first.version)
+  const changed = service.edit(BASIS_A, setEventOp('r1', '病毒检测', ''))
+  assert.equal(changed.version, first.version + 1)
+  assert.equal(changed.ops.filter((op) => op.action === 'setEvent').length, 1)
+  assert.equal(changed.ops.find((op) => op.action === 'setEvent').eventName, '病毒检测')
+})
+
+test('#10 setEvent 与字段操作不互踩：同子规则下 field=事件名称 的事件键独立于字段键', () => {
+  const service = createDraftService()
+  service.edit(BASIS_A, setEventOp('r1', '终端告警', ''))
+  // 字段操作（set/clear）不会顶掉事件操作：键空间由 (action 族, 子规则, 字段) 构成
+  const result = service.edit(BASIS_A, clearOp('r1', 'src_ip'))
+  assert.equal(result.ops.length, 2)
+  assert.ok(result.ops.some((op) => op.action === 'setEvent'))
+  assert.ok(result.ops.some((op) => op.action === 'clear'))
+})
+
+test('#10 setEvent 坏形状大声失败：缺事件名 / 缺子规则', () => {
+  const service = createDraftService()
+  assert.throws(() => service.edit(BASIS_A, { subrule: 'r1', action: 'setEvent', eventName: '终端告警' }), /field/)
+  assert.throws(() => service.edit(BASIS_A, { subrule: '', field: '事件名称', action: 'setEvent', eventName: '终端告警' }), /subrule/)
+  assert.throws(() => service.edit(BASIS_A, { subrule: 'r1', field: '事件名称', action: 'setEvent' }), /eventName/)
+})

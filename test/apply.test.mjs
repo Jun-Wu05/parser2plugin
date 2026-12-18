@@ -19,7 +19,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
-import { planCalls, mapRejection, createApplyService } from '../lib/apply.js'
+import { planCalls, planEventCalls, mapRejection, createApplyService } from '../lib/apply.js'
 import { bundledSkillPath } from '../lib/executor.js'
 import { createDraftService } from '../lib/draft.js'
 
@@ -584,4 +584,151 @@ test('#9 形状钉死：技能脚本 openpyxl 一律延迟导入（顶层 import
       )
     })
   }
+})
+
+// ---------- #10：事件段编排（field-adjust 脚本族，先删绑定对再重新标注） ----------
+//
+// 技能契约（field-adjust/guide.md）：修改事件名称 = delete_fields.py --fields
+// 事件名称（自动联动删绑定对 事件名称+事件级别）→ add_fields.py --field
+// 事件名称 --value <名>（自动联动写级别）。事件段接在字段段（mapping_adjust）
+// 之后：同一份草稿一次应用、一条链、一份终产物（两次独立应用会互相覆盖）。
+
+test('#10 planEventCalls：事件草稿 → 逐子规则 delete+add 对（先删后加）', () => {
+  const ops = [
+    { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' },
+    { subrule: '主机登录_kv_子规则', field: '事件名称', action: 'setEvent', eventName: '登录事件' },
+  ]
+  assert.deepEqual(planEventCalls(ops), [
+    { subrule: '告警_json_子规则', eventName: '终端告警', prevEventName: '可疑登录' },
+    { subrule: '主机登录_kv_子规则', eventName: '登录事件' },
+  ])
+})
+
+test('#10 planEventCalls：无事件操作 → 空计划（字段段行为完全不变）', () => {
+  assert.deepEqual(planEventCalls([
+    { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' },
+  ]), [])
+})
+
+test('#10 apply 服务：纯事件草稿 → 逐子规则 delete+add 链，末次出导出、产物按技能缺省命名', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' })
+
+  const calls = []
+  const tempDirs = []
+  const runAdjust = async ({ args }) => {
+    calls.push(args)
+    const outputIndex = args.indexOf('--output')
+    const output = outputIndex >= 0 ? args[outputIndex + 1] : 'D:\\tmp\\产物A_修改后.json'
+    if (calls.length === 1) tempDirs.push(dirname(output))
+    return { code: 0, payload: { status: 'success', output, export: 'D:\\tmp\\字段调整配置_20261218_1500.txt' }, stderr: '' }
+  }
+  const service = createApplyService({ draft, runAdjust })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 2, '单子规则事件 = delete + add 两次调用')
+  // 第一次：delete（联动删绑定对），中间产物进临时目录不出 Base64
+  assert.equal(calls[0][calls[0].indexOf('--input') + 1], 'D:\\tmp\\产物A_映射后.json')
+  assert.equal(calls[0][calls[0].indexOf('--target') + 1], '告警_json_子规则')
+  assert.equal(calls[0][calls[0].indexOf('--fields') + 1], '事件名称')
+  assert.ok(calls[0].includes('--no-export'))
+  const tempOutput = calls[0][calls[0].indexOf('--output') + 1]
+  assert.ok(tempOutput.includes('_修改后'), 'field-adjust 中间产物走技能缺省后缀')
+  // 第二次：add（联动写级别），输入是 delete 的输出，显式落终名
+  assert.equal(calls[1][calls[1].indexOf('--input') + 1], tempOutput)
+  assert.equal(calls[1][calls[1].indexOf('--target') + 1], '告警_json_子规则')
+  assert.equal(calls[1][calls[1].indexOf('--field') + 1], '事件名称')
+  assert.equal(calls[1][calls[1].indexOf('--value') + 1], '终端告警')
+  assert.equal(calls[1][calls[1].indexOf('--output') + 1], 'D:\\tmp\\产物A_映射后_修改后.json')
+  assert.ok(!calls[1].includes('--no-export'), '末次调用要出 Base64 导出')
+  // 成功后：临时目录清干净、草稿丢弃、事件前后值回传
+  for (const dir of tempDirs) assert.equal(existsSync(dir), false, `临时目录未清理: ${dir}`)
+  assert.deepEqual(draft.get(BASIS), { version: 0, ops: [] })
+  assert.deepEqual(result.events, [
+    { subrule: '告警_json_子规则', eventName: '终端告警', prevEventName: '可疑登录' },
+  ])
+  assert.equal(result.output, 'D:\\tmp\\产物A_映射后_修改后.json')
+})
+
+test('#10 apply 服务：字段段 + 事件段同草稿 → 一条链：mapping_adjust 在前、field-adjust 接后', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+  draft.edit(BASIS, { subrule: '规则B', field: 'uid', action: 'set', standard: '用户ID' })
+  draft.edit(BASIS, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' })
+
+  const calls = []
+  const runAdjust = async ({ args, script }) => {
+    calls.push({ script, args })
+    const outputIndex = args.indexOf('--output')
+    const output = outputIndex >= 0 ? args[outputIndex + 1]
+      : (script.includes('mapping_adjust') ? 'D:\\tmp\\产物A_映射后_归属调整.json' : 'D:\\tmp\\产物A_映射后_修改后.json')
+    return { code: 0, payload: { status: 'success', output, export: 'D:\\tmp\\字段调整配置_20261218_1501.txt' }, stderr: '' }
+  }
+  const service = createApplyService({ draft, runAdjust })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, true)
+  // 链形：字段段两子规则（set 段两次调用）+ 事件段两次 = 4 次
+  assert.equal(calls.length, 4)
+  assert.ok(calls[0].script.includes('mapping_adjust'), '字段段在前')
+  assert.ok(calls[1].script.includes('mapping_adjust'), '字段段第二子规则')
+  assert.ok(calls[2].script.includes('delete_fields'), '事件段 delete 在字段段之后')
+  assert.ok(calls[3].script.includes('add_fields'), '事件段 add 收尾')
+  // 混合链字段段全部走中间产物（--no-export），只在链末出一份终产物
+  assert.ok(calls[1].args.includes('--no-export'), '有事件段时字段段末步不出导出（一次应用一份终产物）')
+  // 事件段输入 = 字段段末步的真实输出（链式衔接不回原产物）
+  assert.equal(calls[2].args[calls[2].args.indexOf('--input') + 1], calls[1].args[calls[1].args.indexOf('--output') + 1])
+  // 成功后草稿丢弃（字段+事件一起）
+  assert.deepEqual(draft.get(BASIS), { version: 0, ops: [] })
+})
+
+test('#10 apply 服务：事件段被拒 → 草稿保留、标红行是事件行（field=事件名称），字段段已跑不重放', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+  draft.edit(BASIS, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '可疑登录', prevEventName: '' })
+  const before = draft.get(BASIS)
+
+  const calls = []
+  const runAdjust = async ({ args, script }) => {
+    calls.push({ script, args })
+    if (script.includes('add_fields')) {
+      return {
+        code: 1,
+        payload: { status: 'error', code: 'invalid_event_name', message: '事件名称值非法: 可疑登录（必须是 22 个合法分类名之一，见 _shared/event_binding.py）' },
+        stderr: '',
+      }
+    }
+    const outputIndex = args.indexOf('--output')
+    const output = outputIndex >= 0 ? args[outputIndex + 1] : 'D:\\tmp\\产物A_映射后_归属调整.json'
+    return { code: 0, payload: { status: 'success', output, export: '' }, stderr: '' }
+  }
+  const service = createApplyService({ draft, runAdjust })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'invalid_event_name')
+  // 标红行是事件行（field=事件名称）；字段段已成功不回滚不重放（旧产物不变）
+  assert.deepEqual(result.rows, [{ subrule: '告警_json_子规则', field: '事件名称' }])
+  assert.deepEqual(draft.get(BASIS), before, '被拒后草稿必须原样保留（含字段与事件两段）')
+})
+
+test('#10 apply 服务：纯事件草稿接缝抛错 → 降级命令含 delete+add 两条（技能可独立走命令行）', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' })
+
+  const service = createApplyService({
+    draft,
+    runAdjust: async () => { throw new Error('[parser2plugin] 脚本无法启动（解释器: python）: ENOENT') },
+  })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'executor-unavailable')
+  assert.equal(result.commands.length, 2)
+  assert.ok(result.commands[0].includes('delete_fields.py'), '第一条是删除绑定对')
+  assert.ok(result.commands[0].includes('--no-export'), '中间产物不出导出')
+  assert.ok(result.commands[1].includes('add_fields.py'), '第二条是重新标注')
+  assert.ok(result.commands[1].includes('--value "终端告警"'), '事件名进命令')
+  assert.ok(!result.commands[1].includes('--no-export'), '末次要出导出')
 })

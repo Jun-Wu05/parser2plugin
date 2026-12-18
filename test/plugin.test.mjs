@@ -1536,3 +1536,129 @@ test('#9 RPC 桥：refreshEnv 走 env.status 端点，结论进 store；通道�
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(noConn.__testables.getEnvSnapshot().status, 'unknown')
 })
+
+// ------------------------------------------------------------ #10 事件标注
+
+/** #10 契约模型的事件块（22 名单 + 每子规则事件事实）。 */
+function eventModelFixture() {
+  const base = draftModelFixture()
+  return {
+    ...base,
+    events: [
+      { subrule: '主机登录_kv_子规则', eventName: '', eventLevel: '', pending: true, pendingReason: 'missing', prevEventName: '' },
+      { subrule: '告警_json_子规则', eventName: '可疑登录', eventLevel: '提醒', pending: true, pendingReason: 'invalid', prevEventName: '可疑登录' },
+    ],
+    eventCatalog: {
+      threat: ['网络攻击', '病毒检测', '邮件告警', '终端告警', '蜜罐告警', '其他告警'],
+      nonThreat: ['登录事件', '审计事件', '会话操作', '进程操作', '用户操作', '资源监控', '邮件操作', 'dns查询', 'dns响应', '数据库操作', 'ssh连接', '认证事件', 'telnet连接', '网络连接', 'web访问', '其他日志'],
+      threatLevel: '提醒',
+      nonThreatLevel: '信息',
+    },
+    summary: { ...base.summary, eventsPending: 2 },
+  }
+}
+
+test('#10 宽面板页签：字段映射/事件标注双页签，事件标注页签渲染事件表与 ⚠️ 警告', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = eventModelFixture()
+  const draft = { available: true, version: 0, ops: [] }
+
+  // 字段页签（缺省）：字段表照旧 + 双页签在场
+  let tree = ReviewTableBody({ model, ui: { ...DRAFT_UI }, actions: noOpActions(), draft })
+  let text = flattenText(tree)
+  assert.match(text, /字段映射/)
+  assert.match(text, /事件标注/)
+  assert.match(text, /原始字段/)
+
+  // 事件标注页签：事件表 + 警告
+  tree = ReviewTableBody({ model, ui: { ...DRAFT_UI, view: 'events' }, actions: noOpActions(), draft })
+  text = flattenText(tree)
+  assert.match(text, /事件标注确认表/)
+  assert.match(text, /待人工确认/)
+  assert.match(text, /可疑登录/)
+  assert.match(text, /重新执行字段映射/)
+  assert.doesNotMatch(text, /原始字段/, '事件标注页签不渲染字段表')
+})
+
+test('#10 事件标注页签：三态行——已标注/待确认（缺）/待确认（名单外原值展示）', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = eventModelFixture()
+  // 把告警子规则补成合法标注（已标注态）
+  model.events[1] = { subrule: '告警_json_子规则', eventName: '终端告警', eventLevel: '提醒', pending: false, pendingReason: '', prevEventName: '终端告警' }
+  const draft = { available: true, version: 0, ops: [] }
+  const tree = ReviewTableBody({ model, ui: { ...DRAFT_UI, view: 'events' }, actions: noOpActions(), draft })
+  const text = flattenText(tree)
+  // 缺值行：未标注提示
+  assert.match(text, /未标注/)
+  // 合法行：名称 + 联动级别说明
+  assert.match(text, /终端告警/)
+  assert.match(text, /随事件名称联动/)
+  assert.match(text, /已标注/)
+})
+
+test('#10 事件标注页签：编辑态渲染 22 分类分组下拉，级别随选中联动展示', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = eventModelFixture()
+  const draft = { available: true, version: 0, ops: [] }
+  const tree = ReviewTableBody({
+    model,
+    ui: { ...DRAFT_UI, view: 'events', eventEditing: '告警_json_子规则', eventQuery: '' },
+    actions: noOpActions(),
+    draft,
+  })
+  const text = flattenText(tree)
+  // 分组标签 + 组内级别注明
+  assert.match(text, /威胁组/)
+  assert.match(text, /非威胁组/)
+  assert.match(text, /提醒/)
+  assert.match(text, /信息/)
+  // 22 名单成员（锚点抽样）
+  assert.match(text, /网络攻击/)
+  assert.match(text, /其他日志/)
+  // 原值展示（名单外值的改标注场景）
+  assert.match(text, /可疑登录/)
+})
+
+test('#10 事件编辑：选分类名落草稿（setEvent 经 RPC 桥），取消零写入', async () => {
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 0, ops: [] } },
+    { ok: true, value: { version: 1, ops: [{ subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' }] } },
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = eventModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  await exports.__testables.pickEventName(model.basis, '告警_json_子规则', '终端告警', '可疑登录')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // 落草稿的调用形状：draft.edit + setEvent 操作（键=子规则）
+  const editCall = fake.calls.find((call) => call.payload.method === 'draft.edit')
+  assert.ok(editCall, '应有 draft.edit 调用')
+  assert.deepEqual(editCall.payload.payload.op, {
+    subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录',
+  })
+  // 草稿状态回填
+  assert.equal(exports.__testables.getDraftSnapshot().version, 1)
+})
+
+test('#10 灰区跳转：事件名称字段的「去标注」按钮切到事件标注页签', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = eventModelFixture()
+  const draft = { available: true, version: 0, ops: [] }
+  let viewSwitched = null
+  const tree = ReviewTableBody({
+    model,
+    ui: { ...DRAFT_UI, subrule: '主机登录_kv_子规则' },
+    actions: { ...noOpActions(), onSwitchView: (view) => { viewSwitched = view }, onGotoEvents: () => { viewSwitched = 'events' } },
+    draft,
+  })
+  const button = findButton(tree, /去标注/)
+  assert.ok(button, '灰区事件名称旁应有去标注按钮')
+  button.props.onClick()
+  assert.equal(viewSwitched, 'events')
+})

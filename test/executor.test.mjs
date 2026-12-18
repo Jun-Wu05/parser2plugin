@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
 
 import { bundledSkillPath, runSkillScript } from '../lib/executor.js'
-import { defaultAdjustedOutputPath, createApplyService } from '../lib/apply.js'
+import { defaultAdjustedOutputPath, defaultModifiedOutputPath, createApplyService } from '../lib/apply.js'
 import { createDraftService } from '../lib/draft.js'
 
 /** 最小映射后产物形态（subrules kind：实体数组，normalize 扁平在顶层）。 */
@@ -286,6 +286,192 @@ test('#9 真机：降级命令逐条 shell 真跑，终产物与正常应用逐�
     // 终产物与正常应用逐字等价
     const productB = JSON.parse(readFileSync(defaultAdjustedOutputPath(configB), 'utf8'))
     assert.deepEqual(productB, productA, '降级命令跑出的终产物必须与正常应用逐字一致')
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+// ---------- #10 真机：事件段（field-adjust 脚本族） ----------
+//
+// 票 #10 验收「走字段调整的脚本族，命令执行接缝支持多脚本族」的最重
+// 切片：事件草稿经 apply 服务 → 真实 delete_fields.py + add_fields.py
+// （先删绑定对、再重新标注，级别自动联动）→ 终产物落盘且内容逐项核对。
+
+/** #10 事件 fixture：一条子规则带名单外事件标注（可疑登录——补判起点）。 */
+function eventConfig() {
+  return [
+    {
+      name: '告警_json_子规则',
+      parser: { name: 'json', tab: '=', delimit: ' ', filter: [] },
+      normalize: [
+        { mappings: [], field: null, sim: null, result: [], info: null, entity: null, required: false, core: null, value: null, index: 'src_ip' },
+        {
+          index: '事件名称', field: 'event_name', entity: '事件', sim: true, core: false,
+          mappings: [{ mappingType: 'EQUAL', mappingValue: '可疑登录', orgValue: '可疑登录' }],
+          result: ['可疑登录'], value: '可疑登录', info: null, required: false,
+        },
+        {
+          index: '事件级别', field: 'event_level', entity: '事件', sim: true, core: false,
+          mappings: [{ mappingType: 'EQUAL', mappingValue: '2', orgValue: '提醒' }],
+          result: ['提醒'], value: '2', info: null, required: false,
+        },
+      ],
+      sample: '',
+    },
+  ]
+}
+
+test('#10 真机：事件草稿经 apply 服务 → 真 delete_fields+add_fields，终产物含新绑定对与联动级别', async () => {
+  const cleanup = []
+  try {
+    const config = makeConfig(cleanup, 'fixture_事件_映射后.json', eventConfig())
+    const basis = { mapped: config, candidates: join(dirname(config), 'fixture_候选.json'), kind: 'subrules' }
+
+    const draft = createDraftService()
+    draft.edit(basis, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' })
+
+    const service = createApplyService({ draft, runAdjust: runSkillScript })
+    const result = await service.apply(basis)
+
+    assert.equal(result.ok, true, JSON.stringify(result))
+    // 终产物按 field-adjust 技能缺省命名（_修改后）落在原产物旁
+    const finalPath = defaultModifiedOutputPath(config)
+    assert.equal(result.output, finalPath)
+    assert.ok(existsSync(finalPath), '正式产物未落盘')
+    assert.ok(existsSync(result.export), 'Base64 导出未落盘')
+
+    const product = JSON.parse(readFileSync(finalPath, 'utf8'))
+    const entity = product[0]
+    // addFields 绑定（真脚本行为，实证 2026-12-18：事件名称与事件级别是
+    // 两个分离的 addFields 过滤器，各持一键——不是单过滤器绑定对）
+    const filters = (entity.parser.filter || []).filter((f) => f.name === 'addFields' && f.id === '')
+    const nameFilter = filters.find((f) => f.fields && f.fields['事件名称'] === '终端告警')
+    assert.ok(nameFilter, '事件名称 addFields 未写入')
+    const levelFilter = filters.find((f) => f.fields && f.fields['事件级别'] === '提醒')
+    assert.ok(levelFilter, '事件级别 addFields 未写入（级别联动）')
+    // normalize 条目：新事件名称 + 联动级别（value 写码值、result 保持显示值）
+    const nameEntry = (entity.normalize || []).find((e) => e.index === '事件名称')
+    assert.ok(nameEntry, '事件名称 normalize 条目缺失')
+    assert.equal(nameEntry.field, 'event_name')
+    assert.deepEqual(nameEntry.result, ['终端告警'])
+    const levelEntry = (entity.normalize || []).find((e) => e.index === '事件级别')
+    assert.ok(levelEntry, '事件级别 normalize 条目缺失')
+    assert.equal(levelEntry.field, 'event_level')
+    assert.deepEqual(levelEntry.result, ['提醒'])
+    // removeFields 不在场是正确行为：add 步骤会撤销同字段的 removeFields
+    // 标记（guide 数据操作第 2 步——避免同时声明删除与添加），终产物
+    // 不留删除痕迹。
+    const removeFields = (entity.parser.filter || []).find((f) => f.name === 'removeFields')
+    assert.equal(removeFields, undefined, '终产物不应残留 removeFields（add 撤销了删除标记）')
+    // 成功后草稿丢弃、事件前后值回传
+    assert.deepEqual(draft.get(basis), { version: 0, ops: [] })
+    assert.deepEqual(result.events, [
+      { subrule: '告警_json_子规则', eventName: '终端告警', prevEventName: '可疑登录' },
+    ])
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+test('#10 真机：字段段+事件段同草稿一次应用 → 一份终产物同时含字段改动与事件改动', async () => {
+  const cleanup = []
+  try {
+    const config = makeConfig(cleanup, 'fixture_混合_映射后.json', eventConfig())
+    const basis = { mapped: config, candidates: join(dirname(config), 'fixture_候选.json'), kind: 'subrules' }
+
+    const draft = createDraftService()
+    draft.edit(basis, { subrule: '告警_json_子规则', field: 'src_ip', action: 'set', standard: '源地址' })
+    draft.edit(basis, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' })
+
+    const service = createApplyService({ draft, runAdjust: runSkillScript })
+    const result = await service.apply(basis)
+
+    assert.equal(result.ok, true, JSON.stringify(result))
+    const finalPath = defaultModifiedOutputPath(config)
+    assert.equal(result.output, finalPath, '终产物必须锚定原产物名（_修改后），不因字段段在场而漂移')
+    const product = JSON.parse(readFileSync(finalPath, 'utf8'))
+    const entity = product[0]
+    // 字段改动在场
+    assert.equal((entity.normalize || []).find((e) => e.index === 'src_ip').field, 'src_address')
+    // 事件改动在场（同前切片的核对项：分离 addFields 过滤器，实证形状）
+    const filters = (entity.parser.filter || []).filter((f) => f.name === 'addFields' && f.id === '')
+    assert.ok(filters.some((f) => f.fields && f.fields['事件名称'] === '终端告警'))
+    assert.ok(filters.some((f) => f.fields && f.fields['事件级别'] === '提醒'))
+    // 原产物不变（fixture 只被读，从未被覆盖）
+    const original = JSON.parse(readFileSync(config, 'utf8'))
+    assert.equal((original[0].normalize || []).find((e) => e.index === 'src_ip').field, null, '原产物必须原样')
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+test('#10 真机：非法事件名被技能拒绝 → 行级标红指到事件行，草稿保留', async () => {
+  const cleanup = []
+  try {
+    const config = makeConfig(cleanup, 'fixture_非法事件_映射后.json', eventConfig())
+    const basis = { mapped: config, candidates: join(dirname(config), 'fixture_候选.json'), kind: 'subrules' }
+
+    const draft = createDraftService()
+    draft.edit(basis, { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '不存在的分类' })
+    const before = draft.get(basis)
+
+    const service = createApplyService({ draft, runAdjust: runSkillScript })
+    const result = await service.apply(basis)
+
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'invalid_event_name')
+    // 技能的真实 message 只列 22 名单、不点名非法值（实证 2026-12-18）——
+    // 行级标红靠整批兜底（事件行身份 field=事件名称），这是契约不是缺陷。
+    assert.ok(result.message.includes('终端告警'), '报错应带合法名单（供用户选）')
+    assert.deepEqual(result.rows, [{ subrule: '告警_json_子规则', field: '事件名称' }], '标红行是事件行')
+    assert.deepEqual(draft.get(basis), before, '被拒后草稿原样保留')
+    // 整体不写：终产物不落盘
+    assert.equal(existsSync(defaultModifiedOutputPath(config)), false, '被拒时终产物不得落盘')
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+test('#10 真机：事件草稿降级命令逐条 shell 真跑，终产物与正常应用逐字等价', async () => {
+  const cleanup = []
+  try {
+    const makeBasis = (config) => ({ mapped: config, candidates: join(dirname(config), 'fixture_候选.json'), kind: 'subrules' })
+    const configA = makeConfig(cleanup, 'fixture_事件等价A_映射后.json', eventConfig())
+    const configB = makeConfig(cleanup, 'fixture_事件等价B_映射后.json', eventConfig())
+    const ops = [
+      { subrule: '告警_json_子规则', field: '事件名称', action: 'setEvent', eventName: '终端告警', prevEventName: '可疑登录' },
+    ]
+
+    // A：正常应用（真 delete+add 链）
+    const draftA = createDraftService()
+    for (const op of ops) draftA.edit(makeBasis(configA), op)
+    const serviceA = createApplyService({ draft: draftA, runAdjust: runSkillScript })
+    const resultA = await serviceA.apply(makeBasis(configA))
+    assert.equal(resultA.ok, true, JSON.stringify(resultA))
+    const productA = JSON.parse(readFileSync(defaultModifiedOutputPath(configA), 'utf8'))
+
+    // B：接缝不可用 → 降级命令
+    const draftB = createDraftService()
+    for (const op of ops) draftB.edit(makeBasis(configB), op)
+    const serviceB = createApplyService({
+      draft: draftB,
+      runAdjust: async () => { throw new Error('[parser2plugin] 接缝不可用（测试注入）') },
+    })
+    const resultB = await serviceB.apply(makeBasis(configB))
+    assert.equal(resultB.ok, false)
+    assert.equal(resultB.code, 'executor-unavailable')
+    assert.equal(resultB.commands.length, 2, JSON.stringify(resultB.commands))
+    assert.ok(resultB.commands[0].includes('delete_fields.py'))
+    assert.ok(resultB.commands[1].includes('add_fields.py'))
+
+    // 逐条真跑（复制即用的等价性证明——事件命令含中文参数与值）
+    for (const command of resultB.commands) {
+      const run = await runShell(command)
+      assert.equal(run.code, 0, `降级命令真跑失败: ${command}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`)
+    }
+
+    const productB = JSON.parse(readFileSync(defaultModifiedOutputPath(configB), 'utf8'))
+    assert.deepEqual(productB, productA, '事件降级命令跑出的终产物必须与正常应用逐字一致')
   } finally {
     for (const fn of cleanup) fn()
   }
