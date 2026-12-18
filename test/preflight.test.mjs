@@ -14,8 +14,26 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 
-import { createPreflight } from '../lib/preflight.js'
+import { createPreflight, vendorHasWheels, VENDOR_DIR_PATH } from '../lib/preflight.js'
+
+/**
+ * 起真进程收 stdout（真机切片用；env 可追加 PYTHONPATH 等）。
+ * @returns {Promise<string>} stdout 全文。
+ */
+function runCapture(command, args, env = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...env } })
+    let stdout = ''
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.on('error', reject)
+    child.on('close', () => { resolve(stdout) })
+  })
+}
 
 /** 成功桩：解释器在、依赖在。 */
 function okDeps() {
@@ -118,4 +136,28 @@ test('真机：默认探测函数在本机全绿（解释器 + openpyxl 都在�
   assert.equal(result.status, 'ok', JSON.stringify(result))
   assert.ok(typeof result.interpreter === 'string' && result.interpreter !== '')
   assert.ok(typeof result.version === 'string' && result.version !== '')
+})
+
+// ---------------------------------------------------------------------------
+// #9 验收「包内附带的依赖可在无网络环境安装成功」：--no-index 完全不碰
+// PyPI（网络在不在都一样），--target 装进临时目录不动本机环境。
+// ---------------------------------------------------------------------------
+
+test('真机：包内 wheel 齐备，且可 --no-index 离线装进干净目标目录（验收第 2 条）', async () => {
+  assert.equal(vendorHasWheels(), true, 'vendor/ 里必须有 openpyxl 与 et_xmlfile 的 wheel')
+
+  const target = mkdtempSync(join(tmpdir(), 'p2p-offline-'))
+  try {
+    const run = await runCapture('python', ['-m', 'pip', 'install', '--no-index', '--find-links', VENDOR_DIR_PATH, '--target', target, 'openpyxl'])
+    assert.ok(run.includes('Successfully installed'), `pip 未报成功: ${run}`)
+    // 两个 dist 都落进目标目录（et_xmlfile 是 openpyxl 的运行依赖，必须一起解析到）
+    const installed = readdirSync(target)
+    assert.ok(installed.some((entry) => entry.startsWith('openpyxl')), 'openpyxl 未落目标目录')
+    assert.ok(installed.some((entry) => entry.startsWith('et_xmlfile')), 'et_xmlfile 未落目标目录（离线解析依赖失败）')
+    // 装出来的 openpyxl 能被 import（PYTHONPATH 指向目标目录）
+    const probe = await runCapture('python', ['-c', 'import openpyxl; print(openpyxl.__version__)'], { PYTHONPATH: target })
+    assert.match(probe, /^3\./)
+  } finally {
+    rmSync(target, { recursive: true, force: true })
+  }
 })

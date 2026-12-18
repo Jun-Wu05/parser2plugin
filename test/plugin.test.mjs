@@ -836,16 +836,22 @@ test('#6 草稿服务不可用：面板降级只读，给出提示，不渲染�
 
 // -------------------------------------------------- #6 RPC 桥（client → host）
 
-/** 假 connection 服务：记录 rpc.call 的全部参数，按脚本回放响应。 */
-function makeFakeConnection(script = []) {
+/** 假 connection 服务：记录 rpc.call 的全部参数，按脚本回放响应。
+ * env.status 走独立的 envScript 队列（host 侧 preflight 的回包形状与草稿
+ * 不同；#9 起 openTable 链上可能出现 env.status 调用，主队列不掺和）。 */
+function makeFakeConnection(script = [], envScript = []) {
   const calls = []
   const queue = [...script]
+  const envQueue = [...envScript]
   return {
     calls,
     connection: {
       rpc: {
         call: async (carrier, channel, payload) => {
           calls.push({ carrier, channel, payload })
+          if (payload.method === 'env.status') {
+            return envQueue.shift() ?? { ok: true, value: { status: 'unknown' } }
+          }
           const reply = queue.shift() ?? { ok: true, value: { version: 0, ops: [] } }
           return reply
         },
@@ -1374,4 +1380,158 @@ test('#8 占用镜像与技能源码形状钉死：first-wins + 非空占用门 
     '插件镜像应保留「生效归属非空才占用 + first-wins」的谓词')
   assert.match(client, /if \(occupant\.field === field\) return null/,
     '插件镜像应保留「占用者与目标同名即放行」的技能语义')
+})
+
+// ------------------------------------------------------------ #9 环境状态与降级
+
+test('#9 env.status 接线：真实装配下端点可达，回 preflight 结论', async () => {
+  const { ctx } = makeHostCtx()
+  const fetchCalls = []
+  ctx.connection = { fetch: { register(options) { fetchCalls.push(options) } } }
+  host.apply(ctx)
+
+  const routeFetch = fetchCalls[0].fetch
+  const response = await routeFetch(new Request('http://host/api/p2p', {
+    method: 'POST',
+    body: JSON.stringify({ type: 'client-request', rpcId: 'r-1', payload: { method: 'env.status', payload: {} } }),
+  }))
+  const body = await response.json()
+  assert.equal(body.type, 'server-response')
+  assert.equal(body.result.ok, true)
+  // 本机全绿（真机切片：PATH 有 python 且装了 openpyxl）
+  assert.equal(body.result.value.status, 'ok')
+  assert.equal(typeof body.result.value.interpreter, 'string')
+})
+
+test('#9 环境状态 chip：缺解释器红点带指引、缺依赖黄点、全绿亮明版本；unknown 不渲染', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const draft = { available: true, version: 0, ops: [] }
+
+  // 缺解释器：红点 chip，title 携安装指引（hover 可见）
+  const missingTree = ReviewTableBody({
+    model, ui: DRAFT_UI, actions: noOpActions(), draft,
+    env: { status: 'missing-interpreter', guidance: '安装 Python 3.11+ 后重启宿主即可恢复' },
+  })
+  const missingChip = findNode(missingTree, (node) => String(node.props?.className ?? '').includes('p2p-envchip'))
+  assert.ok(missingChip, '缺解释器必须亮 chip')
+  assert.match(flattenText(missingChip), /Python 缺失/)
+  assert.match(String(missingChip.props.title), /安装 Python/)
+
+  // 缺依赖：黄点 chip（应用不受影响的事实要写明）
+  const depTree = ReviewTableBody({
+    model, ui: DRAFT_UI, actions: noOpActions(), draft,
+    env: { status: 'missing-dependency', guidance: 'pip install --no-index --find-links vendor openpyxl' },
+  })
+  const depChip = findNode(depTree, (node) => String(node.props?.className ?? '').includes('p2p-envchip'))
+  assert.match(flattenText(depChip), /openpyxl 缺失/)
+  assert.match(flattenText(depChip), /应用不受影响/)
+
+  // 全绿：亮明解释器与依赖
+  const okTree = ReviewTableBody({
+    model, ui: DRAFT_UI, actions: noOpActions(), draft,
+    env: { status: 'ok', interpreter: 'python', version: '3.11.7' },
+  })
+  const okChip = findNode(okTree, (node) => String(node.props?.className ?? '').includes('p2p-envchip'))
+  assert.match(flattenText(okChip), /Python 3\.11\.7/)
+  assert.match(flattenText(okChip), /openpyxl/)
+
+  // env 缺省 / unknown：不渲染 chip（不亮不代表坏，通道不在时不吓人）
+  const noEnvTree = ReviewTableBody({ model, ui: DRAFT_UI, actions: noOpActions(), draft })
+  assert.equal(findNode(noEnvTree, (node) => String(node.props?.className ?? '').includes('p2p-envchip')), null)
+  const unknownTree = ReviewTableBody({ model, ui: DRAFT_UI, actions: noOpActions(), draft, env: { status: 'unknown' } })
+  assert.equal(findNode(unknownTree, (node) => String(node.props?.className ?? '').includes('p2p-envchip')), null)
+})
+
+test('#9 降级横幅：executor-unavailable 的命令清单可见、可复制（guidance 与命令都在）', () => {
+  const { exports } = loadClient()
+  const { ReviewTableBody } = exports.__testables
+  const model = draftModelFixture()
+  const draft = { available: true, version: 1, ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID' }] }
+  const commands = [
+    'python "D:\\plugin\\skills\\mapping_adjust.py" --input "D:\\tmp\\产物A_映射后.json" --target "主机登录_kv_子规则" --set "src_ip=用户ID" --output "D:\\tmp\\产物A_映射后_归属调整.json"',
+  ]
+  const tree = ReviewTableBody({
+    model, ui: DRAFT_UI, actions: noOpActions(), draft,
+    apply: {
+      status: 'rejected',
+      code: 'executor-unavailable',
+      message: '未找到可用的 Python 解释器（三级探测 L1 未通过），应用未执行',
+      rows: [{ subrule: '主机登录_kv_子规则', field: 'src_ip' }],
+      guidance: '安装 Python 3.11+ 后重启宿主即可恢复',
+      changeset: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID' }],
+      commands,
+    },
+  })
+  const text = flattenText(tree)
+  assert.match(text, /应用被拒（executor-unavailable）/)
+  assert.match(text, /改走命令行/)
+  assert.match(text, /--set "src_ip=用户ID"/, '命令必须整条可见（复制的基础）')
+
+  // 复制按钮：整块命令进剪贴板（stub 掉 navigator.clipboard；Node 21+
+  // 的全局 navigator 只有 getter，用 defineProperty 覆写再还原）
+  let copied = null
+  const originalNavigator = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: (textToCopy) => { copied = textToCopy } } },
+    configurable: true,
+  })
+  try {
+    findButton(tree, /复制命令/).props.onClick()
+    assert.equal(copied, commands.join('\n'))
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { get: originalNavigator === undefined ? undefined : () => originalNavigator, configurable: true })
+  }
+})
+
+test('#9 降级载荷经 RPC 桥透传：apply 回包的 commands 进 apply 状态（不走通道错误）', async () => {
+  const fake = makeFakeConnection([
+    { ok: true, value: { version: 1, ops: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID' }] } },
+    {
+      ok: true,
+      value: {
+        ok: false,
+        code: 'executor-unavailable',
+        message: '未找到可用的 Python 解释器',
+        rows: [{ subrule: '主机登录_kv_子规则', field: 'src_ip' }],
+        guidance: '安装 Python 3.11+ 后重启宿主即可恢复',
+        changeset: [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID' }],
+        commands: ['python "x" --input "y"'],
+      },
+    },
+  ])
+  const exports = applyClientWithConnection(fake.connection)
+  const model = draftModelFixture()
+  exports.__testables.openTable(model)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  await exports.__testables.applyDraft(model.basis)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  const snapshot = exports.__testables.getApplySnapshot()
+  assert.equal(snapshot.status, 'rejected')
+  assert.equal(snapshot.code, 'executor-unavailable')
+  assert.deepEqual(snapshot.commands, ['python "x" --input "y"'])
+  assert.deepEqual(snapshot.changeset, [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID' }])
+  // 草稿保留
+  assert.equal(exports.__testables.getDraftSnapshot().version, 1)
+})
+
+test('#9 RPC 桥：refreshEnv 走 env.status 端点，结论进 store；通道不在 → unknown', async () => {
+  const fake = makeFakeConnection(
+    [],
+    [{ ok: true, value: { status: 'missing-interpreter', guidance: '安装 Python 3.11+ 后重启宿主即可恢复' } }],
+  )
+  const exports = applyClientWithConnection(fake.connection)
+  exports.__testables.refreshEnv()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(fake.calls[0].payload.method, 'env.status', '环境状态必须走 #9 定案的 env.status 端点')
+  assert.equal(exports.__testables.getEnvSnapshot().status, 'missing-interpreter')
+
+  // 通道不在（headless / 老宿主）：unknown，不炸
+  const noConn = applyClientWithConnection(undefined)
+  noConn.__testables.refreshEnv()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(noConn.__testables.getEnvSnapshot().status, 'unknown')
 })

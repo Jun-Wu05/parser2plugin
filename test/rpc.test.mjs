@@ -183,3 +183,31 @@ test('draft.apply：坏基准折成 ok:false 错误信封（信封不炸）', as
   assert.equal(result.ok, false)
   assert.match(result.error.message, /mapped/)
 })
+
+// ---------- env.status（#9）：三级探测结论的面板通道 ----------
+//
+// 面板环境状态 chip（#9）经此端点拿 preflight 结论：缺解释器/缺依赖的
+// 安装指引、探测选中的解释器。preflight 是可选服务——缺席时端点回
+// unknown（通道形状稳定，老装配不炸）。
+
+test('env.status：回传 preflight 结论原样（status/guidance 透传）', async () => {
+  const draft = createDraftService()
+  const apply = createApplyService({ draft, runAdjust: async () => ({ code: 0, payload: { status: 'success' }, stderr: '' }) })
+  const handler = createRpcHandler({
+    draft,
+    apply,
+    preflight: { check: async () => ({ status: 'missing-interpreter', guidance: '安装 Python 3.11+ 后重启宿主' }) },
+  })
+  const result = await readReply(await handler.routeFetch(makeRequest({ method: 'env.status', payload: {} })))
+  assert.deepEqual(result, {
+    ok: true,
+    value: { status: 'missing-interpreter', guidance: '安装 Python 3.11+ 后重启宿主' },
+  })
+})
+
+test('env.status：preflight 缺席（老装配）→ status unknown，不是通道错误', async () => {
+  const { handler } = makeHandler()
+  const result = await readReply(await handler.routeFetch(makeRequest({ method: 'env.status', payload: {} })))
+  assert.equal(result.ok, true)
+  assert.equal(result.value.status, 'unknown')
+})
