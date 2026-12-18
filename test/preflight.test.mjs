@@ -124,6 +124,22 @@ test('并发收口：同时多次 check 只触发一次探测流程', async () =
   assert.equal(b, c)
 })
 
+test('探测流程炸错（探测自身 bug）→ status error，不谎报缺解释器；缓存清除可重试', async () => {
+  let attempts = 0
+  const pf = createPreflight({
+    probeInterpreter: async () => { attempts += 1; throw new Error('spawn 炸了') },
+    probeDependency: async () => ({ ok: true }),
+    installWheel: async () => ({ ok: true }),
+  })
+  const first = await pf.check()
+  assert.equal(first.status, 'error', '探测炸错 ≠ 缺解释器——guidance 指错方向比 error 更糟')
+  assert.match(first.guidance, /spawn 炸了/)
+  // 炸错不缓存：下次 check 重试
+  const second = await pf.check()
+  assert.equal(attempts, 2)
+  assert.equal(second.status, 'error')
+})
+
 // ---------------------------------------------------------------------------
 // 真机切片（真实 spawn）：本机 PATH 有 python 且装了 openpyxl → 全绿。
 // 这一条把「真实探测函数能驱动本机环境」钉住；缺 Python 的 CI 会跑挂，
@@ -154,9 +170,9 @@ test('真机：包内 wheel 齐备，且可 --no-index 离线装进干净目标�
     const installed = readdirSync(target)
     assert.ok(installed.some((entry) => entry.startsWith('openpyxl')), 'openpyxl 未落目标目录')
     assert.ok(installed.some((entry) => entry.startsWith('et_xmlfile')), 'et_xmlfile 未落目标目录（离线解析依赖失败）')
-    // 装出来的 openpyxl 能被 import（PYTHONPATH 指向目标目录）
+    // 装出来的 openpyxl 能被 import（PYTHONPATH 指向目标目录；下限 ≥3.1 与技能要求对齐）
     const probe = await runCapture('python', ['-c', 'import openpyxl; print(openpyxl.__version__)'], { PYTHONPATH: target })
-    assert.match(probe, /^3\./)
+    assert.match(probe, /^3\.[1-9]/, 'openpyxl 必须 ≥3.1（技能 log-classification/guide.md 的环境要求）')
   } finally {
     rmSync(target, { recursive: true, force: true })
   }

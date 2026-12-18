@@ -15,8 +15,9 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
 
 import { planCalls, mapRejection, createApplyService } from '../lib/apply.js'
 import { bundledSkillPath } from '../lib/executor.js'
@@ -550,4 +551,37 @@ test('#9 apply 服务：正常路径与脚本拒绝路径不产生降级载荷�
   assert.equal(rejected.code, 'mapping_not_found')
   assert.equal(rejected.commands, undefined)
   assert.equal(rejected.changeset, undefined)
+})
+
+// ---------- #9 形状钉死：openpyxl 只允许延迟导入 ----------
+//
+// 「缺依赖不降级、照常应用」的根据是 apply 链路不 import openpyxl
+// （#9 探针实证 + _shared 各模块的 openpyxl 全是函数内延迟导入）。
+// 技能侧若有人把 openpyxl 提到模块顶层，缺依赖机器上 apply 会真炸而
+// 插件测试全绿——本测试先红，逼着 conscious 决策（要么改回延迟导入，
+// 要么推翻「缺依赖不降级」的探针结论）。
+
+test('#9 形状钉死：技能脚本 openpyxl 一律延迟导入（顶层 import 先红）', () => {
+  const skillsDir = fileURLToPath(new URL('../skills/parser-skills/', import.meta.url))
+  const pyFiles = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '__pycache__') continue
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.name.endsWith('.py')) pyFiles.push(path)
+    }
+  }
+  walk(skillsDir)
+  assert.ok(pyFiles.length > 10, '技能 .py 文件扫描异常（找不到脚本）')
+
+  for (const file of pyFiles) {
+    const lines = readFileSync(file, 'utf8').split(/\r?\n/)
+    lines.forEach((line, index) => {
+      assert.ok(
+        !/^(?:from|import)\s+openpyxl/.test(line),
+        `${file}:${index + 1} 出现顶层 openpyxl 导入——apply「缺依赖不降级」的探针结论失效，先改延迟导入或先推翻 #9 设计`,
+      )
+    })
+  }
 })

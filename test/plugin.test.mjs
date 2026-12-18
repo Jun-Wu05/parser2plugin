@@ -1513,7 +1513,8 @@ test('#9 降级载荷经 RPC 桥透传：apply 回包的 commands 进 apply 状�
   assert.equal(snapshot.status, 'rejected')
   assert.equal(snapshot.code, 'executor-unavailable')
   assert.deepEqual(snapshot.commands, ['python "x" --input "y"'])
-  assert.deepEqual(snapshot.changeset, [{ subrule: '主机登录_kv_子规则', field: 'src_ip', action: 'set', standard: '用户ID' }])
+  // changeset 留在 host 回包里（agent 侧消费），client 不存不渲染（死载荷）
+  assert.equal(snapshot.changeset, undefined)
   // 草稿保留
   assert.equal(exports.__testables.getDraftSnapshot().version, 1)
 })

@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { spawn } from 'node:child_process'
 
 import { bundledSkillPath, runSkillScript } from '../lib/executor.js'
 import { defaultAdjustedOutputPath, createApplyService } from '../lib/apply.js'
@@ -210,6 +211,81 @@ test('#8 反证：同一条命令 clear+set 被占用守卫拒（同批 clear �
     assert.equal(payload.status, 'error')
     assert.equal(payload.code, 'mapping_target_occupied', '技能同批 clear 不解锁的硬约束若变化，本测试先红')
     assert.ok(payload.message.includes('user'), '报错必须点名占用者（行级标红的依据）')
+  } finally {
+    for (const fn of cleanup) fn()
+  }
+})
+
+// ---------- #9 真机：降级命令的复制即用等价性 ----------
+//
+// 票面「不可用时工具降级为回传变更集，agent 可继续走命令行」的全部价值
+// 押在命令字符串拼装正确上——引号、中文、链式衔接，任一处错都只在用户
+// 复制执行时爆。本切片把降级命令逐条经真实 shell 执行（与复制粘贴同一
+// 通路），断言终产物与正常应用逐字等价。
+
+/** 经 shell 跑一条命令行（与用户复制粘贴同一通路），带回退出码与输出。 */
+function runShell(command, timeoutMs = 30_000) {
+  return new Promise((resolve) => {
+    const child = spawn(command, { stdio: ['ignore', 'pipe', 'pipe'], shell: true, windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => { child.kill() }, timeoutMs)
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      resolve({ code: -1, stdout, stderr: String(error) })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code: code ?? -1, stdout, stderr })
+    })
+  })
+}
+
+test('#9 真机：降级命令逐条 shell 真跑，终产物与正常应用逐字等价', async () => {
+  const cleanup = []
+  try {
+    const makeBasis = (config) => ({ mapped: config, candidates: join(dirname(config), 'fixture_候选.json'), kind: 'subrules' })
+    // 同一形状（#8 替换草稿）两份独立 fixture：A 走正常应用，B 走降级命令
+    const configA = makeConfig(cleanup, 'fixture_等价A_映射后.json', replaceConfig())
+    const configB = makeConfig(cleanup, 'fixture_等价B_映射后.json', replaceConfig())
+    const ops = [
+      { subrule: '主机登录', field: 'user', action: 'clear' },
+      { subrule: '主机登录', field: 'uid', action: 'set', standard: '用户ID' },
+    ]
+
+    // A：正常应用（真脚本两段式链）
+    const draftA = createDraftService()
+    for (const op of ops) draftA.edit(makeBasis(configA), op)
+    const serviceA = createApplyService({ draft: draftA, runAdjust: runSkillScript })
+    const resultA = await serviceA.apply(makeBasis(configA))
+    assert.equal(resultA.ok, true, JSON.stringify(resultA))
+    const productA = JSON.parse(readFileSync(defaultAdjustedOutputPath(configA), 'utf8'))
+
+    // B：接缝不可用 → 降级回传命令
+    const draftB = createDraftService()
+    for (const op of ops) draftB.edit(makeBasis(configB), op)
+    const serviceB = createApplyService({
+      draft: draftB,
+      runAdjust: async () => { throw new Error('[parser2plugin] 接缝不可用（测试注入）') },
+    })
+    const resultB = await serviceB.apply(makeBasis(configB))
+    assert.equal(resultB.ok, false)
+    assert.equal(resultB.code, 'executor-unavailable')
+    assert.equal(resultB.commands.length, 2, JSON.stringify(resultB.commands))
+
+    // 降级命令逐条经真实 shell 执行（复制即用的等价性证明）
+    for (const command of resultB.commands) {
+      const run = await runShell(command)
+      assert.equal(run.code, 0, `降级命令真跑失败: ${command}\nstdout: ${run.stdout}\nstderr: ${run.stderr}`)
+    }
+    // 链式中间产物按横幅说明落在原产物旁（存在即链式衔接真发生了）
+    assert.ok(existsSync(join(dirname(configB), '链式_1_归属调整.json')), '链式中间产物应落在原产物旁')
+
+    // 终产物与正常应用逐字等价
+    const productB = JSON.parse(readFileSync(defaultAdjustedOutputPath(configB), 'utf8'))
+    assert.deepEqual(productB, productA, '降级命令跑出的终产物必须与正常应用逐字一致')
   } finally {
     for (const fn of cleanup) fn()
   }
