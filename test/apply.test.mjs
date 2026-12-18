@@ -19,6 +19,7 @@ import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { planCalls, mapRejection, createApplyService } from '../lib/apply.js'
+import { bundledSkillPath } from '../lib/executor.js'
 import { createDraftService } from '../lib/draft.js'
 
 test('planCalls：多子规则按首现顺序各成一次调用（--target 一对一收窄）', () => {
@@ -392,4 +393,161 @@ test('apply 服务：执行接缝抛错（解释器不可用）→ executor-unav
   assert.equal(result.code, 'executor-unavailable')
   assert.deepEqual(result.rows, [{ subrule: '规则A', field: 'src_ip' }])
   assert.deepEqual(draft.get(BASIS), before)
+})
+
+// ---------- #9：降级回传（变更集 + CLI 命令清单） ----------
+//
+// 票 #9 验收「不可用时工具降级为回传变更集，agent 可继续走命令行」：
+// 执行器不可用时，apply 的拒绝结果除了错误说明，还带：
+// - changeset：草稿操作原样（变更集，agent 走命令路的事实依据）；
+// - commands：与正常应用同一编排（两段式 + 链式衔接）的逐条 CLI 命令——
+//   多次调用时上一步输出是下一步输入；中间产物落在原产物旁
+//   （链式_N_归属调整.json，--no-export），末次显式 --output 落技能
+//   缺省终名——复制即可按序执行（agent 代跑或终端手跑）。
+
+/** 降级命令里的脚本绝对路径（与实现共享同一锚点常量；结构断言用字面量）。 */
+const ADJUST = bundledSkillPath('field-mapping/scripts/mapping_adjust.py')
+
+test('#9 apply 服务：接缝不可用 → 拒绝结果带变更集与 CLI 命令（单次调用：显式终名、无中间产物）', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+
+  const service = createApplyService({
+    draft,
+    runAdjust: async () => { throw new Error('[parser2plugin] 脚本无法启动（解释器: python）: ENOENT') },
+  })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'executor-unavailable')
+  assert.deepEqual(result.changeset, [
+    { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' },
+  ])
+  assert.deepEqual(result.commands, [
+    `python "${ADJUST}" --input "D:\\tmp\\产物A_映射后.json" --target "规则A" --set "src_ip=源地址" --output "D:\\tmp\\产物A_映射后_归属调整.json"`,
+  ])
+})
+
+test('#9 apply 服务：两段式草稿的降级命令按链式衔接展开（clear 段产物是 set 段输入）', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'user_id', action: 'clear' })
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+
+  const service = createApplyService({
+    draft,
+    runAdjust: async () => { throw new Error('[parser2plugin] 脚本无法启动（解释器: python）: ENOENT') },
+  })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'executor-unavailable')
+  // 变更集：草稿操作原样
+  assert.deepEqual(result.changeset, [
+    { subrule: '规则A', field: 'user_id', action: 'clear' },
+    { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' },
+  ])
+  // 命令：clear 段先跑（中间产物 链式_1，--no-export），set 段吃它的输出，
+  // 末次显式落技能缺省终名——两条都必须能直接复制执行
+  assert.deepEqual(result.commands, [
+    `python "${ADJUST}" --input "D:\\tmp\\产物A_映射后.json" --target "规则A" --clear "user_id" --output "D:\\tmp\\链式_1_归属调整.json" --no-export`,
+    `python "${ADJUST}" --input "D:\\tmp\\链式_1_归属调整.json" --target "规则A" --set "src_ip=源地址" --output "D:\\tmp\\产物A_映射后_归属调整.json"`,
+  ])
+})
+
+test('#9 apply 服务：三次调用的降级命令按链式序号展开（链式_1 → 链式_2 → 终名）', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则B', field: 'user', action: 'clear' })
+  draft.edit(BASIS, { subrule: '规则A', field: 'old_field', action: 'clear' })
+  draft.edit(BASIS, { subrule: '规则A', field: 'uid', action: 'set', standard: '用户ID' })
+
+  const service = createApplyService({
+    draft,
+    runAdjust: async () => { throw new Error('[parser2plugin] 脚本无法启动（解释器: python）: ENOENT') },
+  })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'executor-unavailable')
+  assert.deepEqual(result.commands, [
+    `python "${ADJUST}" --input "D:\\tmp\\产物A_映射后.json" --target "规则B" --clear "user" --output "D:\\tmp\\链式_1_归属调整.json" --no-export`,
+    `python "${ADJUST}" --input "D:\\tmp\\链式_1_归属调整.json" --target "规则A" --clear "old_field" --output "D:\\tmp\\链式_2_归属调整.json" --no-export`,
+    `python "${ADJUST}" --input "D:\\tmp\\链式_2_归属调整.json" --target "规则A" --set "uid=用户ID" --output "D:\\tmp\\产物A_映射后_归属调整.json"`,
+  ])
+})
+
+test('#9 apply 服务：preflight 判缺解释器 → 不试执行直接降级，guidance 用探测结论，runAdjust 零调用', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+  const before = draft.get(BASIS)
+
+  let runCalls = 0
+  const service = createApplyService({
+    draft,
+    runAdjust: async () => { runCalls += 1; return { code: 0, payload: { status: 'success' }, stderr: '' } },
+    preflight: { check: async () => ({ status: 'missing-interpreter', guidance: '安装 Python 3.11+ 后重启宿主即可恢复' }) },
+  })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'executor-unavailable')
+  assert.equal(runCalls, 0, '缺解释器时不该盲目试执行')
+  assert.equal(result.guidance, '安装 Python 3.11+ 后重启宿主即可恢复')
+  assert.deepEqual(result.changeset, [{ subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' }])
+  assert.equal(result.commands.length, 1)
+  assert.deepEqual(draft.get(BASIS), before, '降级不丢草稿')
+})
+
+test('#9 apply 服务：preflight 判缺依赖 → 照常执行（应用链路不依赖 openpyxl，探针实证）', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+
+  const service = createApplyService({
+    draft,
+    runAdjust: successRunner([]),
+    preflight: { check: async () => ({ status: 'missing-dependency', interpreter: 'python3', guidance: 'pip install openpyxl' }) },
+  })
+  const result = await service.apply(BASIS)
+
+  assert.equal(result.ok, true, '缺依赖不是缺解释器——应用链路不需要 openpyxl，必须照常落盘')
+})
+
+test('#9 apply 服务：preflight 选中的解释器传给执行接缝', async () => {
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+
+  const seen = []
+  const service = createApplyService({
+    draft,
+    runAdjust: async (options) => { seen.push(options.interpreter); return { code: 0, payload: { status: 'success', output: 'x', export: '' }, stderr: '' } },
+    preflight: { check: async () => ({ status: 'ok', interpreter: 'python3', version: '3.11.7' }) },
+  })
+  await service.apply(BASIS)
+  assert.deepEqual(seen, ['python3'])
+})
+
+test('#9 apply 服务：正常路径与脚本拒绝路径不产生降级载荷（变更集/命令只在接缝故障时给）', async () => {
+  // 成功路径
+  const draft = createDraftService()
+  draft.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'set', standard: '源地址' })
+  const okService = createApplyService({
+    draft,
+    runAdjust: async () => ({ code: 0, payload: { status: 'success', output: 'x.json', export: '', sets: [], clears: [] }, stderr: '' }),
+  })
+  const okResult = await okService.apply(BASIS)
+  assert.equal(okResult.ok, true)
+  assert.equal(okResult.commands, undefined)
+  assert.equal(okResult.changeset, undefined)
+
+  // 脚本拒绝路径（业务拒绝 ≠ 降级）
+  const draft2 = createDraftService()
+  draft2.edit(BASIS, { subrule: '规则A', field: 'src_ip', action: 'clear' })
+  const rejectedService = createApplyService({
+    draft: draft2,
+    runAdjust: rejectingRunner({ code: 'mapping_not_found', message: '目标字段「src_ip」没有可清除的归属映射标注' }),
+  })
+  const rejected = await rejectedService.apply(BASIS)
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.code, 'mapping_not_found')
+  assert.equal(rejected.commands, undefined)
+  assert.equal(rejected.changeset, undefined)
 })
