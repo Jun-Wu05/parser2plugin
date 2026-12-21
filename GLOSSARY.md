@@ -91,3 +91,7 @@ _Avoid_: 规则引擎、后端
 **插件（Plugin）**：
 本仓交付的 DSH 包：host 半提供工具与草稿服务，client 半提供界面，并可随包携带技能目录一起发行。不含任何判定规则——那是技能的。
 _Avoid_: 工作台、前端应用
+
+**端到端 seam（插件边界）**：
+只测外部行为的验收测试面：客户端测试运行时（SlotTestRuntime：真实 Cordis Context + 真实 SlotRegistry + 真实 React 渲染）里注册插件两半，模拟面板交互，经通道进 host 草稿服务，执行真实技能脚本，断言工具返回与落盘产物。住在 `test/e2e/`；`test/*.test.mjs` 的 stub 驱动是它的快速单元层。
+_Avoid_: 集成测试（泛称）、UI 测试（像素级那套不在范围）
