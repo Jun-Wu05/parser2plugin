@@ -241,3 +241,28 @@ test('确认替换：草稿落成两步（先清占用者、再设新目标）�
   expect(b.view.container.querySelector('tr[data-field="src_ip"]').className).toContain('p2p-row-dirty')
   expect(b.view.container.querySelector('tr[data-field="user_agent"]').className).toContain('p2p-row-dirty')
 })
+
+// ------------------------------------------------------------ 切片 5：带值映射行置灰并指路
+
+test('带值映射行：改判禁用并指路枚举取消映射；清除可用（clear 不拒带值映射行）', async () => {
+  const b = await openedPanel()
+
+  // result_code 行带值映射（fixture：mappings 非空）→ 改判按钮 disabled + title 指路
+  const row = b.view.container.querySelector('tr[data-field="result_code"]')
+  expect(row, 'fixture 应有带值映射行 result_code').toBeTruthy()
+  const rejudge = row.querySelector('button[title="已带值映射：请先取消值映射（枚举子模块）再改判"]')
+  expect(rejudge, '改判按钮应带指路 title').toBeTruthy()
+  expect(rejudge.disabled).toBe(true)
+
+  // 清除按钮在场且可用（clear 不拒带值映射行）
+  const clear = row.querySelector('button[title="清除归属映射（值映射保留）"]')
+  expect(clear).toBeTruthy()
+  expect(clear.disabled).toBe(false)
+
+  // 清除 → 草稿（不经过改判编辑框）
+  clear.click()
+  await b.runtime.flush()
+  const text = b.view.container.textContent ?? ''
+  expect(text).toContain('草稿 v1')
+  expect(text).toContain('已改 1 项（未生成正式产物）')
+})
