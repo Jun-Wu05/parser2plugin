@@ -7,6 +7,8 @@
  */
 import { beforeEach, afterEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent } from '@testing-library/react'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { createBench, makeBigTempFixture } from './bench.mjs'
 
 class ResizeObserverStub {
@@ -265,4 +267,40 @@ test('带值映射行：改判禁用并指路枚举取消映射；清除可用�
   const text = b.view.container.textContent ?? ''
   expect(text).toContain('草稿 v1')
   expect(text).toContain('已改 1 项（未生成正式产物）')
+})
+
+// ------------------------------------------------------------ 切片 6：应用出新产物（真实脚本）
+
+test('应用草稿：真实 mapping_adjust.py 落盘新产物（旧产物不变、草稿自动丢弃）', async () => {
+  const b = await openedPanel()
+
+  // 改动一处：清除 result_code 的归属映射（带值映射行，clear 合法）
+  const row = b.view.container.querySelector('tr[data-field="result_code"]')
+  row.querySelector('button[title="清除归属映射（值映射保留）"]').click()
+  await b.runtime.flush()
+  expect(b.view.container.textContent).toContain('已改 1 项')
+
+  // 应用：经 /api/p2p draft.apply → host 半应用服务 → 真实 mapping_adjust.py
+  b.view.getByText('应用草稿').click()
+  // 脚本执行以秒计——轮询等成功卡
+  await vi.waitFor(() => {
+    expect(b.view.container.textContent).toContain('已生成正式产物（旧产物不变）')
+  }, { timeout: 30_000 })
+
+  // 成功卡：产物路径可见；草稿自动丢弃（版本栏消失）
+  const text = b.view.container.textContent ?? ''
+  expect(text).not.toContain('已改 1 项')
+  expect(text).not.toContain('草稿 v1')
+
+  // 落盘断言：临时 fixture 目录里出现 <输入名>_归属调整.json，且内容里
+  // result_code 条目的 field 已清空（真实脚本写的，不是插件编的）
+  const files = readdirSync(b.fixture.dir)
+  const artifact = files.find((name) => name.endsWith('_归属调整.json'))
+  expect(artifact, `应有归属调整产物（现有：${files.join(', ')}）`).toBeTruthy()
+  const doc = JSON.parse(readFileSync(join(b.fixture.dir, artifact), 'utf8'))
+  const target = doc.find((entity) => entity.name === '告警_json_子规则')
+  const cleared = target.normalize.find((entry) => entry.index === 'result_code')
+  expect(cleared.field, 'result_code 的归属应已被真实脚本清空').toBe(null)
+  // Base64 导出（平台可导入）也应落盘（技能缺省命名：时间戳 %Y%m%d_%H%M）
+  expect(files.some((name) => /^归属调整配置_\d{8}_\d{4}\.txt$/.test(name))).toBe(true)
 })
