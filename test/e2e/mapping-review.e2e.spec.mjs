@@ -133,3 +133,54 @@ test('分页：45 字段分 3 页，翻页与页码夹取', async () => {
   expect(visibleFields(b.view)).toEqual(['f45'])
   expect(b.view.container.textContent).toContain('第 1 / 1 页')
 })
+
+// ------------------------------------------------------------ 切片 3：改判即草稿
+
+test('改判：下拉检索中英文互通，选中落草稿（版本号 + 已改计数）；重开面板同一版本（跨刷新恢复）', async () => {
+  const b = await openedPanel()
+
+  // 打开 user_agent 行（未匹配行）的编辑框
+  const row = b.view.container.querySelector('tr[data-field="user_agent"]')
+  row.querySelector('button[title="改判为其他标准字段"]').click()
+  await b.runtime.flush()
+  expect(b.view.container.querySelector('input[data-edit-field="user_agent"]')).toBeTruthy()
+
+  // 中文检索：'地址' 命中源地址/目的地址一族（system 或 fieldName 含查询词）
+  const editInput = () => b.view.container.querySelector('input[data-edit-field="user_agent"]')
+  fireEvent.change(editInput(), { target: { value: '地址' } })
+  await b.runtime.flush()
+  const optionTitles = () =>
+    [...b.view.container.querySelectorAll('button.p2p-editopt')].map((btn) => btn.title)
+  expect(optionTitles().length).toBeGreaterThan(0)
+  for (const title of optionTitles()) expect(title).toContain('地址')
+
+  // 英文检索：'src_address' 同样命中源地址（中英文名互通）
+  fireEvent.change(editInput(), { target: { value: 'src_address' } })
+  await b.runtime.flush()
+  expect(optionTitles().some((t) => t.startsWith('源地址'))).toBe(true)
+
+  // 选中一个未被占用的目标（源地址/目的地址已被 src_ip/dst_ip 占用——
+  // 那条走切片 4 的替换确认）→ 草稿落 set 操作：版本号 0→1，已改 1 项
+  fireEvent.change(editInput(), { target: { value: '' } })
+  await b.runtime.flush()
+  const unoccupied = [...b.view.container.querySelectorAll('button.p2p-editopt')]
+    .find((btn) => btn.querySelector('.p2p-occ') === null)
+  expect(unoccupied, '目录前 30 项里应有未被占用的目标').toBeTruthy()
+  unoccupied.click()
+  await b.runtime.flush()
+  const text = b.view.container.textContent ?? ''
+  expect(text).toContain('草稿 v1')
+  expect(text).toContain('已改 1 项（未生成正式产物）')
+  // 行上出现草稿标记（生效值 ≠ 模型原值）
+  const dirtyRow = b.view.container.querySelector('tr[data-field="user_agent"]')
+  expect(dirtyRow.className).toContain('p2p-row-dirty')
+
+  // 跨刷新恢复：收起再展开（重新 draft.get），同一版本号、同一已改计数
+  b.view.getByText('收起').click()
+  await b.runtime.flush()
+  b.view.getByText('展开表格').click()
+  await b.runtime.flush()
+  const text2 = b.view.container.textContent ?? ''
+  expect(text2).toContain('草稿 v1')
+  expect(text2).toContain('已改 1 项（未生成正式产物）')
+})
