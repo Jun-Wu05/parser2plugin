@@ -333,3 +333,97 @@ test('失败保草稿：脚本拒绝时草稿保留、出错行标红、错误�
   const rejectedRow = b.view.container.querySelector('tr[data-field="result_code"]')
   expect(rejectedRow.className).toContain('p2p-row-rejected')
 })
+
+// ------------------------------------------------------------ 切片 8：事件标注链路
+
+test('事件标注页签：已标注/待人工确认并陈、级别只展示、⚠️ 覆盖警告常驻', async () => {
+  const b = await openedPanel()
+
+  // 切到事件标注页签
+  b.view.getByRole('tab', { name: '事件标注' }).click()
+  await b.runtime.flush()
+
+  const text = b.view.container.textContent ?? ''
+  // ⚠️ 覆盖警告（故事 35：重新跑映射覆盖补判以前明示）
+  expect(text).toContain('⚠️ 重新执行字段映射')
+  // 主机行：已标注（暴力破解），级别联动只展示
+  expect(text).toContain('暴力破解')
+  expect(text).toContain('（随事件名称联动）')
+  // 告警行：名单外残留原值如实展示 → 待人工确认
+  expect(text).toContain('可疑登录')
+  expect(text).toContain('不在 22 个固定分类内')
+  expect(text).toContain('待人工确认')
+  // 级别列没有可点选入口（表头即声明「联动」；行内无级别按钮）
+  const alarmRow = b.view.container.querySelector('tr[data-subrule="告警_json_子规则"]')
+  expect(alarmRow.querySelector('td button[title*="级别"]')).toBeNull()
+})
+
+test('事件补判：22 分类分组下拉选名落草稿；应用走真实 field-adjust 两步落盘', async () => {
+  const b = await openedPanel()
+  b.view.getByRole('tab', { name: '事件标注' }).click()
+  await b.runtime.flush()
+
+  // 告警行（名单外残留）→ 改标注 → 编辑态：分组下拉 + 原值提示
+  const alarmRow = () => b.view.container.querySelector('tr[data-subrule="告警_json_子规则"]')
+  alarmRow().querySelector('button.p2p-cellbtn').click()
+  await b.runtime.flush()
+  expect(b.view.container.querySelector('input[data-edit-event="告警_json_子规则"]')).toBeTruthy()
+  const text = b.view.container.textContent ?? ''
+  expect(text).toContain('原值：')
+  expect(text).toContain('威胁组（事件级别：')
+  expect(text).toContain('非威胁组（事件级别：')
+
+  // 从 DOM 拿非威胁组第一个分类（不复制名单——名单来自技能单一事实源数据）：
+  // 分组 label div 之后的第一个选项按钮，名字与联动级别一并取自按钮文本。
+  const optionButtons = [...b.view.container.querySelectorAll('button.p2p-eventopt')]
+  expect(optionButtons.length).toBeGreaterThan(0)
+  const picked = optionButtons[optionButtons.length - 1] // 非威胁组在威胁组之后 → 取末段第一个
+  const pickedName = picked.querySelector('span').textContent
+  const pickedLevel = picked.querySelector('.lv').textContent
+  picked.click()
+  await b.runtime.flush()
+
+  // 草稿：setEvent 操作计入（版本 v1，已改 1 项）
+  const draftText = b.view.container.textContent ?? ''
+  expect(draftText).toContain('草稿 v1')
+  expect(draftText).toContain('已改 1 项（未生成正式产物）')
+  expect(draftText).toContain(pickedName)
+
+  // 应用：字段段无改动 → 只走事件段（field-adjust 删+加两步，真实脚本）
+  b.view.getByText('应用草稿').click()
+  await vi.waitFor(() => {
+    expect(b.view.container.textContent).toContain('已生成正式产物（旧产物不变）')
+  }, { timeout: 30_000 })
+
+  // 成功卡带事件标注结果行（前后值 + 自动两步说明）
+  const doneText = b.view.container.textContent ?? ''
+  expect(doneText).toContain('事件标注：告警_json_子规则 「可疑登录」→「' + pickedName + '」')
+  expect(doneText).toContain('自动两步：先删绑定对、再重新标注')
+
+  // 落盘断言：混合链一份终产物（原产物名 + 技能缺省后缀），事件名称与联动
+  // 级别由真实脚本写入
+  const files = readdirSync(b.fixture.dir)
+  const artifact = files.find((name) => name.endsWith('_修改后.json'))
+  expect(artifact, `应有修改后产物（现有：${files.join(', ')}）`).toBeTruthy()
+  const doc = JSON.parse(readFileSync(join(b.fixture.dir, artifact), 'utf8'))
+  const entity = doc.find((item) => item.name === '告警_json_子规则')
+  const readBound = (field) => {
+    const filters = [
+      ...((entity.parser && Array.isArray(entity.parser.filter)) ? entity.parser.filter : []),
+      ...(Array.isArray(entity.parser_filter_tail) ? entity.parser_filter_tail : []),
+    ]
+    for (const filter of filters) {
+      if (filter && filter.name === 'addFields' && filter.id === '' && filter.fields
+        && typeof filter.fields[field] === 'string') return filter.fields[field]
+    }
+    for (const entry of entity.normalize ?? []) {
+      if (entry && entry.index === field) {
+        const result = Array.isArray(entry.result) && entry.result.length > 0 ? entry.result[0] : ''
+        return result !== '' ? result : (typeof entry.value === 'string' ? entry.value : '')
+      }
+    }
+    return ''
+  }
+  expect(readBound('事件名称')).toBe(pickedName)
+  expect(readBound('事件级别')).toBe(pickedLevel)
+})
