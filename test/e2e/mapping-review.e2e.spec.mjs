@@ -1,14 +1,13 @@
 /**
- * #11 端到端 seam 切片 1：调用工具 → 摘要卡片出现 → 点展开 → 宽面板出现。
+ * #11 端到端 seam：调用工具 → 摘要卡片 → 宽面板（真实 slot 机制）。
  *
- * 验收对应：规格 #1 的「摘要行可展开」（8 条之一）——不经任何 stub store，
- * 走真实链路：会话事件 → chat 投影 → keyed toolview 分发 → MappingReviewPanel
- * 渲染；点「展开表格」→ openTable → dock 宽面板（真实 conversation.composer.dock
- * 声明）渲染 ReviewTableBody。
+ * 切片 1：摘要行可展开（会话事件 → chat 投影 → keyed toolview → dock 宽面板）。
+ * 切片 2：搜索 / 状态筛选 / 子规则页签 / 分页（真实 DOM 交互）。
+ * 不经任何 stub store——面板上的可见文本与可见行就是断言面。
  */
 import { beforeEach, afterEach, expect, test, vi } from 'vitest'
-import { cleanup } from '@testing-library/react'
-import { createBench } from './bench.mjs'
+import { cleanup, fireEvent } from '@testing-library/react'
+import { createBench, makeBigTempFixture } from './bench.mjs'
 
 class ResizeObserverStub {
   observe() {}
@@ -30,10 +29,23 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function bench() {
-  const b = await createBench()
+async function bench(fixture) {
+  const b = await createBench(fixture === undefined ? {} : { fixture })
   benches.push(b)
   return b
+}
+
+/** 打开宽面板（点摘要卡片的展开按钮），返回测试台。 */
+async function openedPanel(fixture) {
+  const b = await bench(fixture)
+  b.view.getByText('展开表格').click()
+  await b.runtime.flush()
+  return b
+}
+
+/** 当前可见行（tr[data-field]）的原始字段名列表。 */
+function visibleFields(view) {
+  return [...view.container.querySelectorAll('tr[data-field]')].map((tr) => tr.dataset.field)
 }
 
 test('工具结果渲染出摘要卡片：标题、前 5 行映射与未匹配数', async () => {
@@ -46,9 +58,7 @@ test('工具结果渲染出摘要卡片：标题、前 5 行映射与未匹配�
 })
 
 test('点「展开表格」把表模型交给宽面板：五列表头与行身份可见', async () => {
-  const b = await bench()
-  b.view.getByText('展开表格').click()
-  await b.runtime.flush()
+  const b = await openedPanel()
 
   const text = b.view.container.textContent ?? ''
   // 宽面板五列表头
@@ -58,4 +68,68 @@ test('点「展开表格」把表模型交给宽面板：五列表头与行身�
   // 行身份与子规则页签
   expect(text).toContain('src_ip')
   expect(text).toContain('主机登录_kv_子规则')
+})
+
+// ------------------------------------------------------------ 切片 2：查询
+
+test('搜索框输入过滤行（字段名子串命中），空结果给空态提示', async () => {
+  const b = await openedPanel()
+  const search = b.view.container.querySelector('input[type="search"]')
+  expect(search, '搜索框应在宽面板里').toBeTruthy()
+
+  // 原始 fixture 的可见行
+  expect(visibleFields(b.view)).toContain('src_ip')
+
+  // 输入 user：命中 user / user_agent（两行）
+  fireEvent.change(search, { target: { value: 'user' } })
+  await b.runtime.flush()
+  expect(visibleFields(b.view)).toEqual(['user', 'user_agent'])
+
+  // 输入不存在的词：空态提示、无行
+  fireEvent.change(search, { target: { value: '不存在的字段' } })
+  await b.runtime.flush()
+  expect(visibleFields(b.view)).toEqual([])
+  expect(b.view.container.textContent).toContain('没有符合条件的字段')
+})
+
+test('状态筛选：只看未匹配行；子规则页签切换到另一张表', async () => {
+  const b = await openedPanel()
+
+  // 状态筛选 → 未匹配：只剩 user_agent / alert_name（fixture 的两条未匹配行）
+  const statusSelect = b.view.container.querySelector('select[aria-label="状态筛选"]')
+  expect(statusSelect, '状态筛选下拉应在').toBeTruthy()
+  fireEvent.change(statusSelect, { target: { value: 'unmatched' } })
+  await b.runtime.flush()
+  expect(visibleFields(b.view)).toEqual(['user_agent', 'alert_name'])
+
+  // 子规则页签：切到 告警_json_子规则（页签名带行数后缀）
+  b.view.getByRole('tab', { name: /告警_json_子规则/ }).click()
+  await b.runtime.flush()
+  expect(visibleFields(b.view)).toEqual(['alert_name'])
+})
+
+test('分页：45 字段分 3 页，翻页与页码夹取', async () => {
+  const b = await openedPanel(makeBigTempFixture())
+
+  // 45 行 → 3 页，第一页 20 行（f01 起头）
+  expect(b.view.container.textContent).toContain('共 45 个字段 · 第 1 / 3 页')
+  expect(visibleFields(b.view)[0]).toBe('f01')
+  expect(visibleFields(b.view)).toHaveLength(20)
+
+  // 下一页 → 第 2 页（f21-f40）
+  b.view.getByText('下一页').click()
+  await b.runtime.flush()
+  expect(b.view.container.textContent).toContain('第 2 / 3 页')
+  expect(visibleFields(b.view)[0]).toBe('f21')
+  expect(visibleFields(b.view)).toHaveLength(20)
+
+  // 上一页回第 1 页；搜索收窄后页码夹回 1
+  b.view.getByText('上一页').click()
+  await b.runtime.flush()
+  expect(visibleFields(b.view)[0]).toBe('f01')
+  const search = b.view.container.querySelector('input[type="search"]')
+  fireEvent.change(search, { target: { value: 'f45' } })
+  await b.runtime.flush()
+  expect(visibleFields(b.view)).toEqual(['f45'])
+  expect(b.view.container.textContent).toContain('第 1 / 1 页')
 })

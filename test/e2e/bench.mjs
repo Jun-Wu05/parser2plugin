@@ -15,7 +15,7 @@
  * （python）由 apply 服务按真实链路执行。
  */
 
-import { mkdtempSync, cpSync, rmSync } from 'node:fs'
+import { mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -133,11 +133,65 @@ export function makeTempFixture() {
 }
 
 /**
+ * 45 字段的大 fixture（子规则A 24 行 / 子规则B 21 行，状态交替）——分页
+ * 验收需要超过一页的数据量；形状对齐 reviewFromPaths 的最小读取面
+ * （mapped：normalize 条目；candidates：fields[].candidates/value_profiles）。
+ */
+export function makeBigTempFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'p2p-e2e-big-'))
+  const fields = []
+  for (let i = 1; i <= 45; i++) {
+    const field = `f${String(i).padStart(2, '0')}`
+    fields.push({
+      field,
+      subrule: i <= 24 ? '子规则A' : '子规则B',
+      mapped: i % 2 === 0,
+    })
+  }
+  const mapped = [
+    { name: '子规则A', parser: { name: 'delimitWithKeyMap', tab: '=', delimit: ' ' },
+      normalize: fields.filter((f) => f.subrule === '子规则A').map((f) => ({
+        index: f.field, field: f.mapped ? 'src_address' : null,
+        entity: f.mapped ? '流量' : null, sim: f.mapped, core: false,
+      })) },
+    { name: '子规则B', parser: { name: 'json', tab: '=', delimit: ' ' },
+      normalize: fields.filter((f) => f.subrule === '子规则B').map((f) => ({
+        index: f.field, field: f.mapped ? 'dst_address' : null,
+        entity: f.mapped ? '流量' : null, sim: f.mapped, core: false,
+      })) },
+  ]
+  const candidates = {
+    fields: fields.map((f) => ({
+      field: f.field,
+      enum_short_circuit: null,
+      value_profiles: [{
+        owner: f.subrule, source: 'sample', scanned_lines: 1, hit_lines: 1,
+        empty_count: 0, distinct_count: 1, values: { v: 1 },
+      }],
+      candidates: [
+        { name: '源地址', score: 1.0, field_name: 'src_address', by_stripped: '', object: '流量', type: 'IP', description: '', enum_whitelist: [] },
+      ],
+    })),
+  }
+  const mappedPath = join(dir, 'mapped-subrules.json')
+  const candidatesPath = join(dir, 'candidates.json')
+  writeFileSync(mappedPath, JSON.stringify(mapped, null, 2))
+  writeFileSync(candidatesPath, JSON.stringify(candidates, null, 2))
+  return {
+    dir,
+    args: { mapped: mappedPath, candidates: candidatesPath, kind: 'subrules' },
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  }
+}
+
+/**
  * 建一个完整测试台：挂 host 半 + 三官方包 + client 半，会话里带一条
  * parser_mapping_review 的真实工具结果（execute 跑真实 fixture）。
+ * @param options - fixture：自定义 fixture（如大表分页用），缺省拷仓库 fixture。
  * @returns 频道句柄：{runtime, view, definition, value, fixture}
  */
-export async function createBench() {
+export async function createBench(options = {}) {
+  const { fixture: presetFixture } = options
   const runtime = await SlotTestRuntime.create()
 
   // —— contextMenu root prop（官方 contextMenuHook 助手；真包还要 shortcuts
@@ -204,7 +258,7 @@ export async function createBench() {
   if (definition === undefined) throw new Error('bench: host 半没注册出工具')
 
   // 真实执行工具（读 fixture 组装表模型）→ 组装会话事件。
-  const fixture = makeTempFixture()
+  const fixture = presetFixture ?? makeTempFixture()
   const value = await definition.execute(fixture.args)
   const rendered = definition.output.render(fixture.args, value)
   const node = {
