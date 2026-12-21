@@ -184,3 +184,60 @@ test('改判：下拉检索中英文互通，选中落草稿（版本号 + 已�
   expect(text2).toContain('草稿 v1')
   expect(text2).toContain('已改 1 项（未生成正式产物）')
 })
+
+// ------------------------------------------------------------ 切片 4：占用走两步替换
+
+/** 把 user_agent 行改判到「源地址」（被 src_ip 占用），停在替换确认卡。 */
+async function pendingReplaceOnOccupiedTarget() {
+  const b = await openedPanel()
+  const row = b.view.container.querySelector('tr[data-field="user_agent"]')
+  row.querySelector('button[title="改判为其他标准字段"]').click()
+  await b.runtime.flush()
+  const editInput = () => b.view.container.querySelector('input[data-edit-field="user_agent"]')
+  fireEvent.change(editInput(), { target: { value: 'src_address' } })
+  await b.runtime.flush()
+  const occupied = [...b.view.container.querySelectorAll('button.p2p-editopt')]
+    .find((btn) => btn.title.startsWith('源地址'))
+  expect(occupied.querySelector('.p2p-occ'), '源地址应带「已被占用」徽标').toBeTruthy()
+  occupied.click()
+  await b.runtime.flush()
+  return b
+}
+
+test('占用目标带徽标；选中弹替换确认卡，点名占用者与后果；取消则草稿不变', async () => {
+  const b = await pendingReplaceOnOccupiedTarget()
+
+  // 全局面板层（shell.overlay）出确认卡：写清「谁的归属会变成未映射」
+  const confirmText = b.view.container.textContent ?? ''
+  expect(confirmText).toContain('替换确认：「源地址」已被占用')
+  expect(confirmText).toContain('src_ip')
+  expect(confirmText).toContain('确认替换')
+  // 草稿未被改动（v0 空）
+  expect(confirmText).toContain('草稿 v0')
+  expect(confirmText).toContain('已改 0 项')
+
+  // 取消：草稿不变、确认卡消失
+  b.view.getByText('取消（草稿不变）').click()
+  await b.runtime.flush()
+  const afterCancel = b.view.container.textContent ?? ''
+  expect(afterCancel).not.toContain('替换确认')
+  expect(afterCancel).toContain('草稿 v0')
+  expect(afterCancel).toContain('已改 0 项')
+})
+
+test('确认替换：草稿落成两步（先清占用者、再设新目标），已改 2 项', async () => {
+  const b = await pendingReplaceOnOccupiedTarget()
+
+  b.view.getByText('确认替换').click()
+  await b.runtime.flush()
+
+  const text = b.view.container.textContent ?? ''
+  expect(text).not.toContain('替换确认')
+  // 两条操作经两次 draft.edit 落草稿：版本 v0→v2
+  expect(text).toContain('草稿 v2')
+  // clear(占用者 src_ip) + set(user_agent) 两条生效改动
+  expect(text).toContain('已改 2 项（未生成正式产物）')
+  // 两个行都带草稿标记
+  expect(b.view.container.querySelector('tr[data-field="src_ip"]').className).toContain('p2p-row-dirty')
+  expect(b.view.container.querySelector('tr[data-field="user_agent"]').className).toContain('p2p-row-dirty')
+})
