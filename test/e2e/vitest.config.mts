@@ -50,24 +50,22 @@ function dshSourceResolution() {
 
 export default defineConfig({
   plugins: [dshSourceResolution()],
-  // node_modules 里的 .tsx 走 classic 转换会留 React.createElement 引用而这些
-  // 文件不 import React；官方仓靠根 tsconfig 的 jsx: react-jsx，本仓没有
-  // tsconfig，这里对 esbuild 显式开 automatic。
-  esbuild: { jsx: 'automatic' },
   test: {
     environment: 'jsdom',
     include: ['test/e2e/*.e2e.spec.mjs'],
     setupFiles: ['test/e2e/module-loader.setup.mjs'],
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    // vitest 4：poolOptions 顶层化（全部测试共享一个 fork——client bundle 的
+    // 模块级 store 与 jsdom 全局本来就不隔离，单 fork 才是同一进程世界）。
     pool: 'forks',
-    poolOptions: {
-      forks: { singleFork: true },
-    },
-    deps: {
-      // @deepseek-ai 的 src TS 源必须经 vite 转换（node_modules 下的 TS 不许
-      // 落到 Node 原生 strip-types 的禁区）。纯 JS 的 cordis 等保持外置。
-      inline: [new RegExp('node_modules/@deepseek-ai/')],
+    singleFork: true,
+    server: {
+      deps: {
+        // @deepseek-ai 的 src TS 源必须经 vite 转换（node_modules 下的 TS 不许
+        // 落到 Node 原生 strip-types 的禁区）。纯 JS 的 cordis 等保持外置。
+        inline: [new RegExp('node_modules/@deepseek-ai/')],
+      },
     },
   },
 })
