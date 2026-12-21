@@ -7,7 +7,7 @@
  */
 import { beforeEach, afterEach, expect, test, vi } from 'vitest'
 import { cleanup, fireEvent } from '@testing-library/react'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { createBench, makeBigTempFixture } from './bench.mjs'
 
@@ -303,4 +303,33 @@ test('应用草稿：真实 mapping_adjust.py 落盘新产物（旧产物不变�
   expect(cleared.field, 'result_code 的归属应已被真实脚本清空').toBe(null)
   // Base64 导出（平台可导入）也应落盘（技能缺省命名：时间戳 %Y%m%d_%H%M）
   expect(files.some((name) => /^归属调整配置_\d{8}_\d{4}\.txt$/.test(name))).toBe(true)
+})
+
+// ------------------------------------------------------------ 切片 7：失败保草稿并指路
+
+test('失败保草稿：脚本拒绝时草稿保留、出错行标红、错误码与去处文案可见', async () => {
+  const b = await openedPanel()
+
+  // 草稿：清除 result_code 的归属映射
+  const row = b.view.container.querySelector('tr[data-field="result_code"]')
+  row.querySelector('button[title="清除归属映射（值映射保留）"]').click()
+  await b.runtime.flush()
+  expect(b.view.container.textContent).toContain('草稿 v1')
+
+  // 输入产物在应用前消失（真实失败形态：文件被移动/删除）→ 脚本 config_required
+  unlinkSync(join(b.fixture.dir, 'mapped-subrules.json'))
+
+  b.view.getByText('应用草稿').click()
+  await vi.waitFor(() => {
+    expect(b.view.container.textContent).toContain('应用被拒（config_required）')
+  }, { timeout: 30_000 })
+
+  // 指路文案（错误码 → 去处）与草稿保留并存
+  const text = b.view.container.textContent ?? ''
+  expect(text).toContain('输入产物文件缺失：重新打开映射表核对路径')
+  expect(text).toContain('草稿 v1')
+  expect(text).toContain('已改 1 项（未生成正式产物）')
+  // 出错行标红（message 不点名行 → 整批兜底标红）
+  const rejectedRow = b.view.container.querySelector('tr[data-field="result_code"]')
+  expect(rejectedRow.className).toContain('p2p-row-rejected')
 })
