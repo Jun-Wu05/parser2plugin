@@ -70,6 +70,9 @@ test('点「展开表格」把表模型交给宽面板：五列表头与行身�
   // 行身份与子规则页签
   expect(text).toContain('src_ip')
   expect(text).toContain('主机登录_kv_子规则')
+  // 覆盖警告在字段页签同样在场（故事 22：重跑覆盖的手动改动不止补判）
+  expect(text).toContain('⚠️ 重新执行字段映射')
+  expect(text).toContain('覆盖这里的草稿改动（含补判）')
 })
 
 // ------------------------------------------------------------ 切片 2：查询
@@ -239,9 +242,10 @@ test('确认替换：草稿落成两步（先清占用者、再设新目标）�
   expect(text).toContain('草稿 v2')
   // clear(占用者 src_ip) + set(user_agent) 两条生效改动
   expect(text).toContain('已改 2 项（未生成正式产物）')
-  // 两个行都带草稿标记
+  // 两个行都带草稿标记；占用者行可见结果 = 未匹配（clear 真的清的是占用者）
   expect(b.view.container.querySelector('tr[data-field="src_ip"]').className).toContain('p2p-row-dirty')
   expect(b.view.container.querySelector('tr[data-field="user_agent"]').className).toContain('p2p-row-dirty')
+  expect(b.view.container.querySelector('tr[data-field="src_ip"]').textContent).toContain('未匹配')
 })
 
 // ------------------------------------------------------------ 切片 5：带值映射行置灰并指路
@@ -373,11 +377,11 @@ test('事件补判：22 分类分组下拉选名落草稿；应用走真实 fiel
   expect(text).toContain('威胁组（事件级别：')
   expect(text).toContain('非威胁组（事件级别：')
 
-  // 从 DOM 拿非威胁组第一个分类（不复制名单——名单来自技能单一事实源数据）：
-  // 分组 label div 之后的第一个选项按钮，名字与联动级别一并取自按钮文本。
+  // 从 DOM 拿非威胁组分类（不复制名单——名单来自技能单一事实源数据）：
+  // 选项顺序 = 威胁组在前、非威胁组在后 → 取最后一个（非威胁组末项）。
   const optionButtons = [...b.view.container.querySelectorAll('button.p2p-eventopt')]
   expect(optionButtons.length).toBeGreaterThan(0)
-  const picked = optionButtons[optionButtons.length - 1] // 非威胁组在威胁组之后 → 取末段第一个
+  const picked = optionButtons[optionButtons.length - 1]
   const pickedName = picked.querySelector('span').textContent
   const pickedLevel = picked.querySelector('.lv').textContent
   picked.click()
@@ -404,7 +408,7 @@ test('事件补判：22 分类分组下拉选名落草稿；应用走真实 fiel
   // 级别由真实脚本写入
   const files = readdirSync(b.fixture.dir)
   const artifact = files.find((name) => name.endsWith('_修改后.json'))
-  expect(artifact, `应有修改后产物（现有：${files.join(', ')}）`).toBeTruthy()
+  expect(artifact, `应有事件标注产物（现有：${files.join(', ')}）`).toBeTruthy()
   const doc = JSON.parse(readFileSync(join(b.fixture.dir, artifact), 'utf8'))
   const entity = doc.find((item) => item.name === '告警_json_子规则')
   const readBound = (field) => {
