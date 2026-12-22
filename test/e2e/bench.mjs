@@ -187,11 +187,14 @@ export function makeBigTempFixture() {
 /**
  * 建一个完整测试台：挂 host 半 + 三官方包 + client 半，会话里带一条
  * parser_mapping_review 的真实工具结果（execute 跑真实 fixture）。
- * @param options - fixture：自定义 fixture（如大表分页用），缺省拷仓库 fixture。
- * @returns 频道句柄：{runtime, view, definition, value, fixture}
+ * @param options - fixture：自定义 fixture（如大表分页用），缺省拷仓库 fixture；
+ *   live：true 时初始事件只到 tool/call（运行中），tool/result 由返回句柄的
+ *   appendResult() 后补——驱动 #13 的实时跃迁（结果到达时组件已挂载）。
+ * @returns 频道句柄：{runtime, view, definition, value, fixture, sidebar,
+ *   appendResult?}——sidebar 是 sidebarRight 服务桩（断言 openTabIn/openTab）。
  */
 export async function createBench(options = {}) {
-  const { fixture: presetFixture } = options
+  const { fixture: presetFixture, live } = options
   const runtime = await SlotTestRuntime.create()
 
   // —— contextMenu root prop（官方 contextMenuHook 助手；真包还要 shortcuts
@@ -220,7 +223,10 @@ export async function createBench(options = {}) {
     developerTools: { enabled: { getSnapshot: () => false, subscribe: () => () => {} } },
   })
   runtime.ctx.provide('uiWorkspace', { openSession: vi.fn() })
-  runtime.ctx.provide('sidebarRight', { openResource: vi.fn(), openTab: vi.fn() })
+  // #13：sidebarRight 桩带 openTabIn（0.1.2 宿主线）与 openTab（双线共有），
+  // 插件的直达逻辑按能力探测择优——断言面就是这两个 mock。
+  const sidebarRight = { openResource: vi.fn(), openTab: vi.fn(), openTabIn: vi.fn() }
+  runtime.ctx.provide('sidebarRight', sidebarRight)
   runtime.ctx.provide('fileDrag', { actions: {} })
 
   // —— host 半接线：tools/skills 测试桩 + connection 桥 ——
@@ -272,7 +278,11 @@ export async function createBench(options = {}) {
   await runtime.sessions.add({
     id: SID,
     summary: { title: 'S', displayTitle: 'S' },
-    events: toolSessionEvents([node]),
+    // live 模式：初始窗口去掉 tool/result（组件以 running 阶段挂载），
+    // result 事件由 appendResult 后补——与真机「结果实时到达」同构。
+    events: live
+      ? toolSessionEvents([node]).filter((entry) => entry.event.type !== 'tool/result')
+      : toolSessionEvents([node]),
     session: {
       loadOlder: vi.fn(),
       prompt: vi.fn(async () => ({ ok: true, value: { accepted: true } })),
@@ -289,10 +299,22 @@ export async function createBench(options = {}) {
   await runtime.mount({ inject: [...injectChat], apply: applyChat })
   await runtime.mount({ inject: [...injectTool], apply: applyTool })
 
-  // client 半（真实工厂产物 mount 上同一 ctx）。
+  // client 半（真实工厂产物 mount 上同一 ctx）。模块级 store 跨 bench 存活，
+  // 每个台起点归零——各 bench 密封，不继承上一场的表模型/草稿/挂起确认。
   const clientPlugin = loadClientPlugin()
+  clientPlugin.__testables.resetForTest()
   await runtime.mount({ name: clientPlugin.name, inject: clientPlugin.inject, apply: clientPlugin.apply })
 
   const view = runtime.renderRoot()
-  return { runtime, view, definition, value, fixture }
+  return {
+    runtime, view, definition, value, fixture,
+    sidebar: sidebarRight,
+    ...(live
+      ? { appendResult: async () => {
+          const resultEntry = toolSessionEvents([node]).find((entry) => entry.event.type === 'tool/result')
+          await runtime.sessions.appendEvent(SID, resultEntry)
+          await runtime.flush()
+        } }
+      : {}),
+  }
 }

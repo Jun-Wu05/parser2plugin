@@ -194,6 +194,11 @@ const ReactStub = {
   createElement(type, props, ...children) {
     return { type, props: props ?? {}, children: children.flat() }
   },
+  // #13 起卡片组件带 hooks（跃迁探测）。快速层把组件当普通函数调用——没有
+  // 渲染器，hooks 只需「能被调用而不炸」：useRef 每次给新盒子（快速层本就
+  // 不跨调用保状态），useEffect 记下而不执行（跃迁的真实链路由 e2e 把守）。
+  useRef(initial) { return { current: initial } },
+  useEffect() {},
 }
 
 /** 只认 react；别的 require 都是构建期的 externals 漂移，应当当场炸。 */
@@ -256,10 +261,14 @@ test('client 半在 tool.call.toolview 里用同一个工具名定址', () => {
   assert.deepEqual(state.injectedKeys.sort(), ['shell.overlay', 'shell.overlay', 'tool.call.toolview'])
   const toolview = state.registrations.find((row) => row.options.name === 'tool.call.toolview')
   assert.ok(toolview, 'toolview 注册应在')
-  assert.deepEqual(toolview.options, {
-    name: 'tool.call.toolview',
-    key: host.TOOL_NAME,
-  })
+  assert.deepEqual(
+    { name: toolview.options.name, key: toolview.options.key },
+    { name: 'tool.call.toolview', key: host.TOOL_NAME },
+  )
+  // #13：inject 供 sessionId（会话级表记忆的键）——官方 0.2.2 线由 ui-session
+  // 标准件送达，0.1.2 线与 e2e bench 靠这一路补。形状钉死：喂 sessionId 吐回。
+  assert.equal(typeof toolview.options.inject, 'function', 'toolview 注册应带 inject')
+  assert.deepEqual(toolview.options.inject('s-fast'), { sessionId: 's-fast' })
 })
 
 /** 拿注册出来的那个组件。 */

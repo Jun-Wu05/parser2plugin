@@ -31,8 +31,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function bench(fixture) {
-  const b = await createBench(fixture === undefined ? {} : { fixture })
+async function bench(options) {
+  // 兼容两种入参：fixture 对象（.dir/.args）或完整选项（{fixture?, live?}）
+  const normalized = options !== undefined && (options.dir !== undefined || options.args !== undefined)
+    ? { fixture: options }
+    : (options ?? {})
+  const b = await createBench(normalized)
   benches.push(b)
   return b
 }
@@ -470,4 +474,26 @@ test('事件补判：22 分类分组下拉选名落草稿；应用走真实 fiel
   }
   expect(readBound('事件名称')).toBe(pickedName)
   expect(readBound('事件级别')).toBe(pickedLevel)
+})
+
+// ------------------------------------------------------------ 切片 9（#13）：直达与回放
+
+test('#13 跃迁直达：结果实时到达自动拉起右栏页签（openTabIn·reveal），不弹模态；回放历史不拉起（故事 23）', async () => {
+  // live 台：初始事件只到 tool/call——卡片以运行态挂载（「正在打开…」）
+  const b = await bench({ live: true })
+  expect(b.view.container.textContent).toContain('正在打开…')
+  expect(b.sidebar.openTabIn).not.toHaveBeenCalled()
+
+  // 结果实时到达（跃迁）→ 拉起右栏页签：openTabIn(会话, 页签类型, revealIfOpened)
+  await b.appendResult()
+  expect(b.sidebar.openTabIn).toHaveBeenCalledTimes(1)
+  expect(b.sidebar.openTabIn).toHaveBeenCalledWith('s-e2e', 'parser-mapping-review', { revealIfOpened: true })
+  // 定案：直达开页签，不自动弹全屏模态
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeNull()
+
+  // 回放：结果预置在历史里（默认 bench 形态）→ 同一个组件、无跃迁 → 不拉起
+  const replay = await bench()
+  expect(replay.view.container.textContent).toContain('src_ip→源地址')
+  expect(replay.sidebar.openTabIn).not.toHaveBeenCalled()
+  expect(replay.sidebar.openTab).not.toHaveBeenCalled()
 })
