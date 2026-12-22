@@ -253,7 +253,7 @@ test('client 半在 tool.call.toolview 里用同一个工具名定址', () => {
   clientExports.apply(ctx)
 
   // 注入键：工具视图 + 宽面板停靠区 + 全局面板层（#8 替换确认卡；细节另有专测）
-  assert.deepEqual(state.injectedKeys.sort(), ['conversation.composer.dock', 'shell.overlay', 'tool.call.toolview'])
+  assert.deepEqual(state.injectedKeys.sort(), ['shell.overlay', 'shell.overlay', 'tool.call.toolview'])
   const toolview = state.registrations.find((row) => row.options.name === 'tool.call.toolview')
   assert.ok(toolview, 'toolview 注册应在')
   assert.deepEqual(toolview.options, {
@@ -306,7 +306,7 @@ test('摘要卡片：显示摘要行（前 5 行 + 未匹配数），点展开�
   assert.match(text, /src_ip→源地址/)
   assert.equal(tree.props['data-state'], 'ok')
 
-  // 展开按钮：点击后表模型进入待展示状态（dock 宽面板的数据源）
+  // 展开按钮：点击后表模型进入待展示状态（模态宽面板的数据源）
   const button = findButton(tree, /展开/)
   assert.ok(button, '应有展开按钮')
   button.props.onClick()
@@ -571,19 +571,18 @@ test('宽面板：控件回调接线——页签/搜索/筛选/翻页/关闭', (
   ])
 })
 
-test('dock 接线：conversation.composer.dock 挂 list 型面板（#8 起 shell.overlay 同批注入）', () => {
+test('模态接线：shell.overlay 挂模态面板（#12 起，与替换确认卡同层）', () => {
   const { exports: clientExports } = loadClient()
   const { state, ctx } = makeClientCtx()
   clientExports.apply(ctx)
 
-  assert.deepEqual(state.injectedKeys.sort(), ['conversation.composer.dock', 'shell.overlay', 'tool.call.toolview'])
+  assert.deepEqual(state.injectedKeys.sort(), ['shell.overlay', 'shell.overlay', 'tool.call.toolview'])
   assert.equal(state.registrations.length, 3)
-  const dock = state.registrations.find(
-    (row) => row.options.name === 'conversation.composer.dock',
+  const modal = state.registrations.find(
+    (row) => row.options.name === 'shell.overlay' && row.options.id === 'parser-mapping-table-modal',
   )
-  assert.ok(dock, 'dock 注册应在')
-  assert.equal(dock.options.id, 'parser-mapping-review')
-  assert.equal(typeof dock.component, 'function')
+  assert.ok(modal, '模态注册应在')
+  assert.equal(typeof modal.component, 'function')
 })
 
 /** 空回调集。 */
@@ -1332,9 +1331,9 @@ test('#8 全局面板层：确认卡挂 shell.overlay（规格「替换确认走
     return { state: clientState }
   })()
   assert.ok(state.injectedKeys.includes('shell.overlay'), '应在 shell.overlay 注入确认卡')
-  const overlay = state.registrations.find((row) => row.options.name === 'shell.overlay')
-  assert.ok(overlay, 'shell.overlay 应有一次注册')
-  assert.equal(overlay.options.id, 'parser-mapping-replace-confirm', 'fresh id 加在浮层旁，不顶替宿主条目')
+  const overlay = state.registrations.find((row) => row.options.id === 'parser-mapping-replace-confirm')
+  assert.ok(overlay, '确认卡注册应在（模态条目之外自成一块）')
+  assert.equal(overlay.options.name, 'shell.overlay', 'fresh id 加在浮层旁，不顶替宿主条目')
   assert.equal(typeof overlay.component, 'function')
 })
 

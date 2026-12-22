@@ -62,6 +62,10 @@ test('工具结果渲染出摘要卡片：标题、前 5 行映射与未匹配�
 test('点「展开表格」把表模型交给宽面板：五列表头与行身份可见', async () => {
   const b = await openedPanel()
 
+  // #12 模态壳：置顶对话框（遮罩 + role=dialog），表体在模态内
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeTruthy()
+  expect(b.view.container.querySelector('[role="dialog"][aria-label="标准字段映射表"]')).toBeTruthy()
+
   const text = b.view.container.textContent ?? ''
   // 宽面板五列表头
   for (const head of ['原始字段', '数据样例', '当前标准字段', '匹配依据', '状态']) {
@@ -73,6 +77,42 @@ test('点「展开表格」把表模型交给宽面板：五列表头与行身�
   // 覆盖警告在字段页签同样在场（故事 22：重跑覆盖的手动改动不止补判）
   expect(text).toContain('⚠️ 重新执行字段映射')
   expect(text).toContain('覆盖这里的草稿改动（含补判）')
+})
+
+test('#12 模态开合：Esc 关闭、重开草稿版本与已改计数不变（跨刷新恢复不回归）', async () => {
+  const b = await openedPanel()
+  // 做一处草稿改动：清除 result_code
+  b.view.container.querySelector('tr[data-field="result_code"]')
+    .querySelector('button[title="清除归属映射（值映射保留）"]').click()
+  await b.runtime.flush()
+  expect(b.view.container.textContent).toContain('草稿 v1')
+
+  // 行内编辑态未打开 → Esc 直接关模态
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await b.runtime.flush()
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeNull()
+  // 草稿在 host 服务保留——重开展开拿回同一版本
+  b.view.getByText('展开表格').click()
+  await b.runtime.flush()
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeTruthy()
+  const text = b.view.container.textContent ?? ''
+  expect(text).toContain('草稿 v1')
+  expect(text).toContain('已改 1 项（未生成正式产物）')
+
+  // 渐进关闭：行内编辑打开时，Esc 先关编辑行（stopPropagation 不级联）、模态留驻
+  b.view.container.querySelector('tr[data-field="user_agent"]')
+    .querySelector('button[title="改判为其他标准字段"]').click()
+  await b.runtime.flush()
+  const editInput = b.view.container.querySelector('input[data-edit-field="user_agent"]')
+  expect(editInput).toBeTruthy()
+  fireEvent.keyDown(editInput, { key: 'Escape' })
+  await b.runtime.flush()
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeTruthy()
+  expect(b.view.container.querySelector('input[data-edit-field="user_agent"]')).toBeNull()
+  // 再按 Esc（document 层）才关模态
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await b.runtime.flush()
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeNull()
 })
 
 // ------------------------------------------------------------ 切片 2：查询
