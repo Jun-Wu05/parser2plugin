@@ -1724,6 +1724,15 @@ test('#13 右栏直达：openTabIn 优先（带会话），缺失回退 openTab�
   assert.equal(T.revealSidebarTab('s1'), true)
   assert.deepEqual(calls, [['tab', 'parser-mapping-review', { revealIfOpened: true }]])
 
+  // 真机回归形态（0.1.2-rc.1 实证）：ctx 没有 get，服务是直接属性——
+  // 只探 get 会让 reveal 静默失败（直达断链的另一半根因）
+  calls.length = 0
+  const ctxProp = makeClientCtx().ctx
+  ctxProp.sidebarRight = { openTabIn: (sid, kind, opts) => { calls.push(['in', sid, kind, opts]) } }
+  exports.apply(ctxProp)
+  assert.equal(T.revealSidebarTab('s1'), true)
+  assert.deepEqual(calls, [['in', 's1', 'parser-mapping-review', { revealIfOpened: true }]], '属性形态也应直达')
+
   // 服务缺位 / 空对象 / 抛错：一律 false，绝不炸
   const ctx3 = { ...makeClientCtx().ctx, get: () => undefined }
   exports.apply(ctx3)
@@ -1824,6 +1833,17 @@ test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/
   throwing.ctx.inject = (names, cb) => cb({ get: () => ({ register: () => { throw new Error('boom') } }) })
   exports.apply(throwing.ctx)
   assert.equal(throwing.state.injectedKeys.includes('sidebar.right.pane.tab'), false)
+
+  // 真机回归形态（0.1.2-rc.1 实证）：scope 没有 get，服务是直接属性——
+  // 只探 get 会让注册静默跳过（右栏「+」引导页看不到条目的根因）
+  const propOnly = makeClientCtx()
+  const propTabsCalls = []
+  const propScope = { sidebarRightTabs: { register: (entry) => { propTabsCalls.push(entry); return () => {} } } }
+  propOnly.ctx.inject = (names, cb) => cb(propScope)
+  exports.apply(propOnly.ctx)
+  assert.equal(propTabsCalls.length, 1, '属性形态的 sidebarRightTabs 也应注册上')
+  assert.equal(propTabsCalls[0].kind, T.TAB_KIND)
+  assert.ok(propOnly.state.injectedKeys.includes('sidebar.right.pane.tab'), '内容体也应挂上')
 })
 
 test('#13 页签内容体：读会话记忆渲染计数与「打开大表」；无表空态指路', () => {
