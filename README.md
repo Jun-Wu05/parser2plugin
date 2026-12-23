@@ -25,7 +25,7 @@ lib/apply.js              应用编排：草稿按子规则分组展开成 mappi
 lib/executor.js           命令执行接缝：定位随包技能脚本、起解释器、收 stdout JSON（跨脚本族，#10 复用）
 lib/preflight.js          #9 三级探测：探解释器 → 探 openpyxl → 离线装包内 wheel，结论缓存进 host 进程
 lib/rpc.js                RPC 通道：connection.fetch.register 挂 /api/p2p 精确路由，信封与端点分发（deck 先例同款；#9 增 env.status 端点）
-lib/client.js             client 半：tool.call.toolview 摘要卡片 + conversation.composer.dock 宽面板（含行级编辑与草稿接线、#9 环境状态 chip 与降级命令横幅、#10 字段映射/事件标注双页签）
+lib/client.js             client 半：tool.call.toolview 摘要卡片 + conversation.input.dock 胶囊 + sidebar.right.pane.tab 右栏页签内容体（#13 直达三入口）+ shell.overlay 宽表模态与替换确认卡（含行级编辑与草稿接线、#9 环境状态 chip 与降级命令横幅、#10 字段映射/事件标注双页签、#13 跃迁探测与会话级表记忆）
 test/                     插件 seam 测试（node --test 单元层，零依赖；fixtures/ 是产物样例）
   e2e/                    #11 端到端 seam（vitest + 官方 SlotTestRuntime；需 npm install）
 vendor/                   #9 随包 wheel：openpyxl 与 et_xmlfile（纯 py 跨平台，--no-index 可离线安装）
@@ -55,7 +55,7 @@ AGENTS.md                 agent 入口说明
 npm run test:all
 ```
 
-当前基线：**node --test 175 passed + vitest e2e 14 passed + pytest 640 passed**。跑插件测试与 e2e 需要 PATH 上有 `python`（部分切片真跑技能脚本）。
+当前基线：**node --test 181 passed + vitest e2e 18 passed + pytest 640 passed**。跑插件测试与 e2e 需要 PATH 上有 `python`（部分切片真跑技能脚本）。
 
 技能回归：
 
@@ -71,7 +71,7 @@ Python 3.11，pytest 8.3.5，**640 passed**。技能脚本与测试按相对路�
 npm test          # 等价于 node --test --test-isolation=none "test/*.test.mjs"
 ```
 
-当前 **175 passed**（plugin 56 + preflight 9 + mapping-review 21 + event-catalog 6 + skills 10 + draft 14 + rpc 13 + apply 33 + executor 13，随切片增长）。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。`test/executor.test.mjs` 与 `test/apply.test.mjs` 的垂直切片会真实启动 Python 跑 `mapping_adjust.py`（fixture 写系统临时目录，跑完清理），`test/executor.test.mjs` 的 #10 切片同样真跑 `delete_fields.py` / `add_fields.py`（事件标注两步链）并核对落盘产物，`test/preflight.test.mjs` 的真机切片会真实探测本机解释器并把包内 wheel 离线装进临时目录，`test/executor.test.mjs` 的 #9/#10 切片会把降级命令逐条经真实 shell 跑出与正常应用逐字等价的终产物——所以跑插件测试也需要 PATH 上有 `python`。
+当前 **181 passed**（plugin 62 + preflight 9 + mapping-review 21 + event-catalog 6 + skills 10 + draft 14 + rpc 13 + apply 33 + executor 13，随切片增长）。用 `--test-isolation=none` 是因为默认隔离会给每个测试文件开子进程，带管道的 stdio 在受限环境里会被拒（`spawn EPERM`）。`test/executor.test.mjs` 与 `test/apply.test.mjs` 的垂直切片会真实启动 Python 跑 `mapping_adjust.py`（fixture 写系统临时目录，跑完清理），`test/executor.test.mjs` 的 #10 切片同样真跑 `delete_fields.py` / `add_fields.py`（事件标注两步链）并核对落盘产物，`test/preflight.test.mjs` 的真机切片会真实探测本机解释器并把包内 wheel 离线装进临时目录，`test/executor.test.mjs` 的 #9/#10 切片会把降级命令逐条经真实 shell 跑出与正常应用逐字等价的终产物——所以跑插件测试也需要 PATH 上有 `python`。
 
 插件边界端到端 seam（#11，需先 `npm install` 装 devDependencies）：
 
@@ -79,7 +79,7 @@ npm test          # 等价于 node --test --test-isolation=none "test/*.test.mjs
 npm run test:e2e  # vitest run --config test/e2e/vitest.config.mts
 ```
 
-当前 **14 passed**。形态照 DSH 官方工具视图测试的先例：`@deepseek-ai/dsh-client-test-runtime`（SlotTestRuntime：真实 Cordis Context + 真实 SlotRegistry + 真实 React 渲染，jsdom），挂真实 ui-conversation / ui-chat / ui-tool 三包，把本插件两半 mount 上同一 ctx（host 半经真实 apply 装配；client 半是 `lib/client.js` 工厂产物），connection 测试桥把 client 的 `rpc.call('/api','p2p')` 直通 host 半的 routeFetch（信封解析与端点分发全真，传输进程内），技能脚本按真实链路执行并断言落盘产物。devDependencies 是开发期事实，不随包发行（`files` 清单只有 lib/skills/vendor）。
+当前 **18 passed**。形态照 DSH 官方工具视图测试的先例：`@deepseek-ai/dsh-client-test-runtime`（SlotTestRuntime：真实 Cordis Context + 真实 SlotRegistry + 真实 React 渲染，jsdom），挂真实 ui-conversation / ui-chat / ui-tool 三包，把本插件两半 mount 上同一 ctx（host 半经真实 apply 装配；client 半是 `lib/client.js` 工厂产物），connection 测试桥把 client 的 `rpc.call('/api','p2p')` 直通 host 半的 routeFetch（信封解析与端点分发全真，传输进程内），技能脚本按真实链路执行并断言落盘产物。devDependencies 是开发期事实，不随包发行（`files` 清单只有 lib/skills/vendor）。
 
 技能唯一的第三方依赖是 `openpyxl`（4 处延迟导入），插件零运行时依赖，都不随仓打包 venv/node_modules；openpyxl 及其运行依赖 et_xmlfile 的 wheel 随包带在 `vendor/`（#9，纯 py 跨平台），缺依赖时可 `--no-index` 离线安装。
 

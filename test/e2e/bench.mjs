@@ -10,9 +10,9 @@
  *   （Request 进 / Response 出，信封解析、路径校验、端点分发全真，传输进程内）；
  * - client 半是 lib/client.js 的 __ModuleLoader__ 工厂产物，factory 喂真实
  *   React（与运行时同一份模块实例），mount 上同一 ctx。
- * 除 tools/skills 注册表、connection 传输层与四个轻量服务桩
- * （configForms/uiWorkspace/sidebarRight/fileDrag）外全部真实；技能脚本
- * （python）由 apply 服务按真实链路执行。
+ * 除 tools/skills 注册表、connection 传输层与五个轻量服务桩
+ * （configForms/uiWorkspace/sidebarRight/sidebarRightTabs/fileDrag）外全部
+ * 真实；技能脚本（python）由 apply 服务按真实链路执行。
  */
 
 import { mkdtempSync, cpSync, rmSync, writeFileSync } from 'node:fs'
