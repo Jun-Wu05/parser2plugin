@@ -1844,6 +1844,16 @@ test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/
   assert.equal(propTabsCalls.length, 1, '属性形态的 sidebarRightTabs 也应注册上')
   assert.equal(propTabsCalls[0].kind, T.TAB_KIND)
   assert.ok(propOnly.state.injectedKeys.includes('sidebar.right.pane.tab'), '内容体也应挂上')
+
+  // 真机形态完整版（第二轮真机验证实证）：client ctx **连 inject 都没有**
+  // （deck 源码「老宿主没有 ctx.inject」分支同款）→ 直连路径注册
+  const noInject = makeClientCtx()
+  const noInjectCalls = []
+  noInject.ctx.sidebarRightTabs = { register: (entry) => { noInjectCalls.push(entry); return () => {} } }
+  exports.apply(noInject.ctx)
+  assert.equal(noInjectCalls.length, 1, '无 inject 宿主形态也应注册上（直连路径）')
+  assert.equal(noInjectCalls[0].kind, T.TAB_KIND)
+  assert.ok(noInject.state.injectedKeys.includes('sidebar.right.pane.tab'), '内容体也应挂上')
 })
 
 test('#13 页签内容体：读会话记忆渲染计数与「打开大表」；无表空态指路', () => {
