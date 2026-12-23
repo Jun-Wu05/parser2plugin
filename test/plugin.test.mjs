@@ -132,6 +132,12 @@ test('apply 注册出唯一一个工具，名字是 parser_mapping_review', () =
   assert.equal(host.TOOL_NAME, 'parser_mapping_review')
   assert.equal(typeof registered[0].description, 'string')
   assert.ok(registered[0].description.length > 0)
+  // #13 描述准确性：工具描述必须写准 UI 形态（右栏页签/胶囊/模态三入口 +
+  // 降级形态）——agent 对确认表位置的回报以此为准，缺失即回归「描述漂移」
+  const description = registered[0].description
+  for (const keyword of ['右侧边栏', '页签', '胶囊', '模态', '工具行摘要卡片']) {
+    assert.ok(description.includes(keyword), `工具描述应提到「${keyword}」（#13 描述准确性）`)
+  }
 })
 
 test('工具服务缺失时大声失败，不静默跳过', () => {
@@ -1836,4 +1842,23 @@ test('#13 页签内容体：读会话记忆渲染计数与「打开大表」；�
   // 其它会话读不到（键控隔离）
   assert.match(flattenText(T.MappingSidebarTab({ sessionId: 's-other' })), /还没有确认表/)
   T.resetForTest()
+})
+
+test('#13 指引锚点：guide 手动调整节写准 UI 形态；配置路径流程节提到确认工具', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const guide = await readFile(
+    new URL('../skills/parser-skills/field-mapping/guide.md', import.meta.url),
+    'utf8',
+  )
+  // 手动调整四行（#11 落的）中的第一行随 #13 扩写：UI 形态写准
+  const confirmLine = guide.split('\n').find((line) => line.includes('宿主提供确认工具'))
+  assert.ok(confirmLine, '手动调整节应有确认工具指引行')
+  for (const keyword of ['右侧边栏', '胶囊', '模态', '勿编造']) {
+    assert.ok(confirmLine.includes(keyword), `确认工具指引应提到「${keyword}」（#13 描述准确性）`)
+  }
+  // 配置路径流程节锚点：第 3 步收口后提到确认工具（用户已同意的规格偏离，
+  // 偏离留痕在票 #13）
+  const configSection = guide.slice(guide.indexOf('## 配置路径流程'))
+  assert.ok(configSection.includes('parser_mapping_review'), '配置路径流程节应提到确认工具（#13 锚点）')
+  assert.ok(configSection.indexOf('parser_mapping_review') < configSection.indexOf('## 手动调整'), '锚点在流程节内')
 })
