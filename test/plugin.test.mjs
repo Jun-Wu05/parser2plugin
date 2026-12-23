@@ -1782,8 +1782,16 @@ test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/
   const T = exports.__testables
   const { state, ctx } = makeClientCtx()
   const tabsCalls = []
-  ctx.get = () => ({ register: (entry) => { tabsCalls.push(entry); return () => {} } })
-  ctx.inject = (names, cb) => { assert.deepEqual(names, ['sidebarRightTabs']); cb({}) }
+  const disposers = []
+  let effectCleanup = null
+  // inject 回调收 scope（官方 ui-chat 同款）：类型注销器经 scope.effect 接
+  // 生命周期，内容体槽用 scope.slots——卸载时类型与内容体一起撤。
+  const scope = {
+    get: () => ({ register: (entry) => { tabsCalls.push(entry); return () => { disposers.push(entry.id) } } }),
+    effect: (setup) => { effectCleanup = setup(); return () => {} },
+    slots: ctx.slots,
+  }
+  ctx.inject = (names, cb) => { assert.deepEqual(names, ['sidebarRightTabs']); cb(scope) }
   exports.apply(ctx)
 
   // 类型条目：双定址（id=槽键 / kind=open 定址）+ builtin 档 + 引导页入口
@@ -1802,16 +1810,18 @@ test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/
   assert.equal(pane.options.key, T.TAB_ID)
   assert.deepEqual(pane.options.inject('s-fast'), { sessionId: 's-fast' })
   assert.equal(typeof pane.component, 'function')
+  // 卸载时类型注销器被调用（不残留悬空页签——Spec 轴 minor 3）
+  assert.equal(typeof effectCleanup, 'function', 'scope.effect 应登记注销器')
+  effectCleanup()
+  assert.deepEqual(disposers, [T.TAB_ID])
 
-  // 服务缺位（ctx.get 回 undefined / register 抛错）→ 不挂内容体、不炸
+  // 服务缺位（scope.get 回 undefined / register 抛错）→ 不挂内容体、不炸
   const bare = makeClientCtx()
-  bare.ctx.get = () => undefined
-  bare.ctx.inject = (names, cb) => cb({})
+  bare.ctx.inject = (names, cb) => cb({ get: () => undefined })
   exports.apply(bare.ctx)
   assert.equal(bare.state.injectedKeys.includes('sidebar.right.pane.tab'), false)
   const throwing = makeClientCtx()
-  throwing.ctx.get = () => ({ register: () => { throw new Error('boom') } })
-  throwing.ctx.inject = (names, cb) => cb({})
+  throwing.ctx.inject = (names, cb) => cb({ get: () => ({ register: () => { throw new Error('boom') } }) })
   exports.apply(throwing.ctx)
   assert.equal(throwing.state.injectedKeys.includes('sidebar.right.pane.tab'), false)
 })

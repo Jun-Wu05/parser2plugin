@@ -55,7 +55,7 @@ AGENTS.md                 agent 入口说明
 npm run test:all
 ```
 
-当前基线：**node --test 181 passed + vitest e2e 18 passed + pytest 640 passed**。跑插件测试与 e2e 需要 PATH 上有 `python`（部分切片真跑技能脚本）。
+当前基线：**node --test 181 passed + vitest e2e 19 passed + pytest 640 passed**。跑插件测试与 e2e 需要 PATH 上有 `python`（部分切片真跑技能脚本）。
 
 技能回归：
 
@@ -79,7 +79,7 @@ npm test          # 等价于 node --test --test-isolation=none "test/*.test.mjs
 npm run test:e2e  # vitest run --config test/e2e/vitest.config.mts
 ```
 
-当前 **18 passed**。形态照 DSH 官方工具视图测试的先例：`@deepseek-ai/dsh-client-test-runtime`（SlotTestRuntime：真实 Cordis Context + 真实 SlotRegistry + 真实 React 渲染，jsdom），挂真实 ui-conversation / ui-chat / ui-tool 三包，把本插件两半 mount 上同一 ctx（host 半经真实 apply 装配；client 半是 `lib/client.js` 工厂产物），connection 测试桥把 client 的 `rpc.call('/api','p2p')` 直通 host 半的 routeFetch（信封解析与端点分发全真，传输进程内），技能脚本按真实链路执行并断言落盘产物。devDependencies 是开发期事实，不随包发行（`files` 清单只有 lib/skills/vendor）。
+当前 **19 passed**。形态照 DSH 官方工具视图测试的先例：`@deepseek-ai/dsh-client-test-runtime`（SlotTestRuntime：真实 Cordis Context + 真实 SlotRegistry + 真实 React 渲染，jsdom），挂真实 ui-conversation / ui-chat / ui-tool 三包，把本插件两半 mount 上同一 ctx（host 半经真实 apply 装配；client 半是 `lib/client.js` 工厂产物），connection 测试桥把 client 的 `rpc.call('/api','p2p')` 直通 host 半的 routeFetch（信封解析与端点分发全真，传输进程内），技能脚本按真实链路执行并断言落盘产物。devDependencies 是开发期事实，不随包发行（`files` 清单只有 lib/skills/vendor）。
 
 技能唯一的第三方依赖是 `openpyxl`（4 处延迟导入），插件零运行时依赖，都不随仓打包 venv/node_modules；openpyxl 及其运行依赖 et_xmlfile 的 wheel 随包带在 `vendor/`（#9，纯 py 跨平台），缺依赖时可 `--no-index` 离线安装。
 

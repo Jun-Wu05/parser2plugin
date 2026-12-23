@@ -496,6 +496,8 @@ test('#13 跃迁直达：结果实时到达自动拉起右栏页签（openTabIn�
   expect(replay.view.container.textContent).toContain('src_ip→源地址')
   expect(replay.sidebar.openTabIn).not.toHaveBeenCalled()
   expect(replay.sidebar.openTab).not.toHaveBeenCalled()
+  // 直接断言：回放不写会话记忆（Spec 轴 nit 4——不只靠「未拉起」间接证）
+  expect(replay.view.container.querySelector('.p2p-dock-pill')).toBeNull()
 })
 
 test('#13 胶囊：跃迁后常驻输入区（计数徽标），点击再拉起页签；无右栏服务的宿主降级直开模态', async () => {
@@ -539,4 +541,19 @@ test('#13 右栏页签：sidebarRightTabs 就绪即注册类型（id/kind/priori
   expect(entry.title()).toBe('标准字段映射表')
   expect(Array.isArray(entry.guide)).toBe(true)
   expect(entry.guide[0].title()).toBe('标准字段映射表')
+})
+
+test('#13 openTab 回退：宿主只有 openTab（0.2.2 线形态）时跃迁与胶囊仍直达页签', async () => {
+  const b = await bench({
+    live: true,
+    sidebarRight: { openResource: vi.fn(), openTab: vi.fn() },
+  })
+  await b.appendResult()
+  // openTabIn 缺失 → openTab 回退：页签类型定址 + revealIfOpened 不变
+  expect(b.sidebar.openTabIn).toBeUndefined()
+  expect(b.sidebar.openTab).toHaveBeenCalledTimes(1)
+  expect(b.sidebar.openTab).toHaveBeenCalledWith('parser-mapping-review', { revealIfOpened: true })
+  b.view.container.querySelector('.p2p-dock-pill').click()
+  await b.runtime.flush()
+  expect(b.sidebar.openTab).toHaveBeenCalledTimes(2)
 })
