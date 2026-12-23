@@ -194,7 +194,7 @@ export function makeBigTempFixture() {
  *   appendResult?}——sidebar 是 sidebarRight 服务桩（断言 openTabIn/openTab）。
  */
 export async function createBench(options = {}) {
-  const { fixture: presetFixture, live } = options
+  const { fixture: presetFixture, live, sidebarRight: sidebarRightOverride } = options
   const runtime = await SlotTestRuntime.create()
 
   // —— contextMenu root prop（官方 contextMenuHook 助手；真包还要 shortcuts
@@ -224,9 +224,14 @@ export async function createBench(options = {}) {
   })
   runtime.ctx.provide('uiWorkspace', { openSession: vi.fn() })
   // #13：sidebarRight 桩带 openTabIn（0.1.2 宿主线）与 openTab（双线共有），
-  // 插件的直达逻辑按能力探测择优——断言面就是这两个 mock。
-  const sidebarRight = { openResource: vi.fn(), openTab: vi.fn(), openTabIn: vi.fn() }
+  // 插件的直达逻辑按能力探测择优——断言面就是这两个 mock。可传
+  // sidebarRight: {} 模拟「服务在但无 open 方法」的降级形态。
+  const sidebarRight = sidebarRightOverride ?? { openResource: vi.fn(), openTab: vi.fn(), openTabIn: vi.fn() }
   runtime.ctx.provide('sidebarRight', sidebarRight)
+  // #13：sidebarRightTabs 注册表桩（真宿主里由右栏壳层提供）——插件的
+  // ctx.inject(['sidebarRightTabs']) 等到它即注册页签类型。
+  const sidebarTabs = { register: vi.fn(() => () => {}), get: vi.fn(), subscribe: vi.fn(() => () => {}) }
+  runtime.ctx.provide('sidebarRightTabs', sidebarTabs)
   runtime.ctx.provide('fileDrag', { actions: {} })
 
   // —— host 半接线：tools/skills 测试桩 + connection 桥 ——
@@ -309,6 +314,7 @@ export async function createBench(options = {}) {
   return {
     runtime, view, definition, value, fixture,
     sidebar: sidebarRight,
+    sidebarTabs,
     ...(live
       ? { appendResult: async () => {
           const resultEntry = toolSessionEvents([node]).find((entry) => entry.event.type === 'tool/result')

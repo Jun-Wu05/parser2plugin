@@ -497,3 +497,46 @@ test('#13 跃迁直达：结果实时到达自动拉起右栏页签（openTabIn�
   expect(replay.sidebar.openTabIn).not.toHaveBeenCalled()
   expect(replay.sidebar.openTab).not.toHaveBeenCalled()
 })
+
+test('#13 胶囊：跃迁后常驻输入区（计数徽标），点击再拉起页签；无右栏服务的宿主降级直开模态', async () => {
+  // 回放：不写会话记忆 → 胶囊不在场（不亮不弹，故事 23 的被动面）
+  const r = await bench()
+  expect(r.view.container.querySelector('.p2p-dock-pill')).toBeNull()
+
+  // live：跃迁写会话记忆 → 胶囊出现在输入区并带计数
+  const b = await bench({ live: true })
+  expect(b.view.container.querySelector('.p2p-dock-pill')).toBeNull()
+  await b.appendResult()
+  const pill = b.view.container.querySelector('.p2p-dock-pill')
+  expect(pill).toBeTruthy()
+  expect(pill.textContent).toContain('映射表')
+  expect(pill.textContent).toContain('未匹配 2')
+  expect(pill.textContent).toContain('事件待确认 2')
+
+  // 点击 → 再拉起页签（跃迁已拉过一次）；不弹全屏模态
+  pill.click()
+  await b.runtime.flush()
+  expect(b.sidebar.openTabIn).toHaveBeenCalledTimes(2)
+  expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeNull()
+
+  // 降级：右栏服务在但没有 open 方法（老宿主形态）→ 点击胶囊直接开宽表模态
+  const d = await bench({ live: true, sidebarRight: {} })
+  await d.appendResult()
+  d.view.container.querySelector('.p2p-dock-pill').click()
+  await d.runtime.flush()
+  expect(d.view.container.querySelector('.p2p-modal-backdrop')).toBeTruthy()
+  expect(d.view.container.textContent).toContain('原始字段')
+})
+
+test('#13 右栏页签：sidebarRightTabs 就绪即注册类型（id/kind/priority/guide）与内容体', async () => {
+  const b = await bench()
+  expect(b.sidebarTabs.register).toHaveBeenCalledTimes(1)
+  const entry = b.sidebarTabs.register.mock.calls[0][0]
+  // 类型定址：id = 槽键，kind = openTabIn 定址（与跃迁测试断言的常量同源）
+  expect(entry.id).toBe('parser2plugin:mapping-review')
+  expect(entry.kind).toBe('parser-mapping-review')
+  expect(entry.priority).toBe('builtin')
+  expect(entry.title()).toBe('标准字段映射表')
+  expect(Array.isArray(entry.guide)).toBe(true)
+  expect(entry.guide[0].title()).toBe('标准字段映射表')
+})

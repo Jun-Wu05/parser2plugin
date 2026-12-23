@@ -196,9 +196,11 @@ const ReactStub = {
   },
   // #13 起卡片组件带 hooks（跃迁探测）。快速层把组件当普通函数调用——没有
   // 渲染器，hooks 只需「能被调用而不炸」：useRef 每次给新盒子（快速层本就
-  // 不跨调用保状态），useEffect 记下而不执行（跃迁的真实链路由 e2e 把守）。
+  // 不跨调用保状态），useEffect 记下而不执行（跃迁的真实链路由 e2e 把守），
+  // useSyncExternalStore 直读快照（订阅生效性由 e2e 的真实渲染把守）。
   useRef(initial) { return { current: initial } },
   useEffect() {},
+  useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
 }
 
 /** 只认 react；别的 require 都是构建期的 externals 漂移，应当当场炸。 */
@@ -257,8 +259,8 @@ test('client 半在 tool.call.toolview 里用同一个工具名定址', () => {
   const { state, ctx } = makeClientCtx()
   clientExports.apply(ctx)
 
-  // 注入键：工具视图 + 宽面板停靠区 + 全局面板层（#8 替换确认卡；细节另有专测）
-  assert.deepEqual(state.injectedKeys.sort(), ['shell.overlay', 'shell.overlay', 'tool.call.toolview'])
+  // 注入键：工具视图 + 输入区胶囊（#13）+ 宽面板停靠区 + 全局面板层（#8 替换确认卡；细节另有专测）
+  assert.deepEqual(state.injectedKeys.sort(), ['conversation.input.dock', 'shell.overlay', 'shell.overlay', 'tool.call.toolview'])
   const toolview = state.registrations.find((row) => row.options.name === 'tool.call.toolview')
   assert.ok(toolview, 'toolview 注册应在')
   assert.deepEqual(
@@ -585,8 +587,8 @@ test('模态接线：shell.overlay 挂模态面板（#12 起，与替换确认�
   const { state, ctx } = makeClientCtx()
   clientExports.apply(ctx)
 
-  assert.deepEqual(state.injectedKeys.sort(), ['shell.overlay', 'shell.overlay', 'tool.call.toolview'])
-  assert.equal(state.registrations.length, 3)
+  assert.deepEqual(state.injectedKeys.sort(), ['conversation.input.dock', 'shell.overlay', 'shell.overlay', 'tool.call.toolview'])
+  assert.equal(state.registrations.length, 4)
   const modal = state.registrations.find(
     (row) => row.options.name === 'shell.overlay' && row.options.id === 'parser-mapping-table-modal',
   )
@@ -1669,4 +1671,169 @@ test('#10 灰区跳转：事件名称字段的「去标注」按钮切到事件�
   assert.ok(button, '灰区事件名称旁应有去标注按钮')
   button.props.onClick()
   assert.equal(viewSwitched, 'events')
+})
+
+// ------------------------------------------------------------ #13 直达与会话记忆
+
+test('#13 会话记忆：只记合法模型，键控隔离；resetForTest 归零', () => {
+  const { exports } = loadClient()
+  const T = exports.__testables
+  T.resetForTest()
+  const model = modelFixture()
+  T.rememberSessionModel('s1', model)
+  T.rememberSessionModel('s2', modelFixture())
+  assert.equal(T.getSessionModel('s1'), model)
+  assert.notEqual(T.getSessionModel('s2'), model, '会话之间键控隔离')
+  // 不合法输入一律不记：无会话 id / 非模型
+  T.rememberSessionModel(undefined, model)
+  T.rememberSessionModel('', model)
+  T.rememberSessionModel('s3', { title: 42 })
+  assert.equal(T.getSessionModel('s3'), null)
+  // 越界会话读不到
+  assert.equal(T.getSessionModel('s-other'), null)
+  // 归零
+  T.resetForTest()
+  assert.equal(T.getSessionModel('s1'), null)
+  assert.deepEqual(T.getSessionModelsSnapshot(), {})
+})
+
+test('#13 右栏直达：openTabIn 优先（带会话），缺失回退 openTab，服务缺位返回 false 不抛', () => {
+  const { exports } = loadClient()
+  const T = exports.__testables
+  const calls = []
+  const ctx = { ...makeClientCtx().ctx, get: (name) => (name === 'sidebarRight'
+    ? {
+        openTabIn: (sid, kind, opts) => { calls.push(['in', sid, kind, opts]) },
+        openTab: (kind, opts) => { calls.push(['tab', kind, opts]) },
+      }
+    : undefined) }
+  exports.apply(ctx)
+  assert.equal(T.revealSidebarTab('s1'), true)
+  assert.deepEqual(calls, [['in', 's1', 'parser-mapping-review', { revealIfOpened: true }]], 'openTabIn 带会话定址优先')
+
+  // openTabIn 缺失 → openTab（无会话定址），页签类型与选项不变
+  calls.length = 0
+  const ctx2 = { ...makeClientCtx().ctx, get: () => ({ openTab: (kind, opts) => { calls.push(['tab', kind, opts]) } }) }
+  exports.apply(ctx2)
+  assert.equal(T.revealSidebarTab('s1'), true)
+  assert.deepEqual(calls, [['tab', 'parser-mapping-review', { revealIfOpened: true }]])
+
+  // 服务缺位 / 空对象 / 抛错：一律 false，绝不炸
+  const ctx3 = { ...makeClientCtx().ctx, get: () => undefined }
+  exports.apply(ctx3)
+  assert.equal(T.revealSidebarTab('s1'), false)
+  const ctx4 = { ...makeClientCtx().ctx, get: () => ({}) }
+  exports.apply(ctx4)
+  assert.equal(T.revealSidebarTab('s1'), false)
+  const ctx5 = { ...makeClientCtx().ctx, get: () => ({ openTabIn: () => { throw new Error('boom') } }) }
+  exports.apply(ctx5)
+  assert.equal(T.revealSidebarTab('s1'), false, '宿主侧抛错按不可用降级')
+})
+
+test('#13 胶囊：会话有表时带计数在场，点击优先拉起页签；无右栏服务降级直开模态', () => {
+  const { exports } = loadClient()
+  const T = exports.__testables
+  T.resetForTest()
+  const model = modelFixture()
+  model.summary = { total: 2, matched: 1, unmatched: 1, eventsPending: 2 }
+
+  const calls = []
+  const { state, ctx } = makeClientCtx()
+  ctx.get = () => ({ openTabIn: (sid, kind) => { calls.push([sid, kind]) } })
+  exports.apply(ctx)
+  const Pill = state.registrations.find((row) => row.options.id === 'parser-mapping-dock').component
+  assert.ok(Pill, '胶囊应注册进 conversation.input.dock')
+
+  // 本会话无表 → 不占 dock 位
+  assert.equal(Pill({ sessionId: 's1' }), null)
+  T.rememberSessionModel('s1', model)
+
+  // 有表 → 药丸带可操作计数
+  const tree = Pill({ sessionId: 's1' })
+  const text = flattenText(tree)
+  assert.match(text, /映射表/)
+  assert.match(text, /未匹配 1/)
+  assert.match(text, /事件待确认 2/)
+  // 其它会话 → 不在
+  assert.equal(Pill({ sessionId: 's-other' }), null)
+
+  // 点击 → 拉起页签（openTabIn 带会话）；拉起成功不开模态
+  tree.props.onClick()
+  assert.deepEqual(calls, [['s1', 'parser-mapping-review']])
+  assert.equal(T.getTableSnapshot(), null, '拉起成功时不开宽表模态')
+
+  // 降级：右栏服务缺位 → 点击直接开宽表模态（模型进待展示态）
+  const { state: state2, ctx: ctx2 } = makeClientCtx()
+  exports.apply(ctx2)
+  const Pill2 = state2.registrations.find((row) => row.options.id === 'parser-mapping-dock').component
+  Pill2({ sessionId: 's1' }).props.onClick()
+  assert.equal(T.getTableSnapshot(), model, '降级形态点击开模态')
+  T.resetForTest()
+})
+
+test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/priority/guide）+ 内容体槽；服务缺位整段跳过', () => {
+  const { exports } = loadClient()
+  const T = exports.__testables
+  const { state, ctx } = makeClientCtx()
+  const tabsCalls = []
+  ctx.get = () => ({ register: (entry) => { tabsCalls.push(entry); return () => {} } })
+  ctx.inject = (names, cb) => { assert.deepEqual(names, ['sidebarRightTabs']); cb({}) }
+  exports.apply(ctx)
+
+  // 类型条目：双定址（id=槽键 / kind=open 定址）+ builtin 档 + 引导页入口
+  assert.equal(tabsCalls.length, 1)
+  assert.equal(tabsCalls[0].id, T.TAB_ID)
+  assert.equal(tabsCalls[0].kind, T.TAB_KIND)
+  assert.equal(tabsCalls[0].priority, 'builtin')
+  assert.equal(tabsCalls[0].title(), '标准字段映射表')
+  assert.ok(Array.isArray(tabsCalls[0].guide) && tabsCalls[0].guide.length === 1)
+  assert.equal(tabsCalls[0].guide[0].title(), '标准字段映射表')
+
+  // 内容体槽：类型注册成功才挂（顺序守卫），keyed 按 TAB_ID 定址
+  assert.ok(state.injectedKeys.includes('sidebar.right.pane.tab'))
+  const pane = state.registrations.find((row) => row.options.name === 'sidebar.right.pane.tab')
+  assert.ok(pane, '内容体注册应在')
+  assert.equal(pane.options.key, T.TAB_ID)
+  assert.deepEqual(pane.options.inject('s-fast'), { sessionId: 's-fast' })
+  assert.equal(typeof pane.component, 'function')
+
+  // 服务缺位（ctx.get 回 undefined / register 抛错）→ 不挂内容体、不炸
+  const bare = makeClientCtx()
+  bare.ctx.get = () => undefined
+  bare.ctx.inject = (names, cb) => cb({})
+  exports.apply(bare.ctx)
+  assert.equal(bare.state.injectedKeys.includes('sidebar.right.pane.tab'), false)
+  const throwing = makeClientCtx()
+  throwing.ctx.get = () => ({ register: () => { throw new Error('boom') } })
+  throwing.ctx.inject = (names, cb) => cb({})
+  exports.apply(throwing.ctx)
+  assert.equal(throwing.state.injectedKeys.includes('sidebar.right.pane.tab'), false)
+})
+
+test('#13 页签内容体：读会话记忆渲染计数与「打开大表」；无表空态指路', () => {
+  const { exports } = loadClient()
+  const T = exports.__testables
+  T.resetForTest()
+  // 空态（本会话无表）
+  const empty = T.MappingSidebarTab({ sessionId: 's1' })
+  assert.match(flattenText(empty), /还没有确认表/)
+  assert.match(flattenText(empty), /展开表格/)
+
+  const model = modelFixture()
+  model.summary = { total: 2, matched: 1, unmatched: 1, eventsPending: 2 }
+  T.rememberSessionModel('s1', model)
+  const tree = T.MappingSidebarTab({ sessionId: 's1' })
+  const text = flattenText(tree)
+  assert.match(text, /标准字段映射表/)
+  assert.match(text, /共 2 个字段/)
+  assert.match(text, /未匹配 1/)
+  assert.match(text, /事件待确认 2/)
+  // 打开大表：把模型交给宽面板模态（#12 复用，不重开工作区）
+  const btn = findButton(tree, /打开大表/)
+  assert.ok(btn, '应有打开大表按钮')
+  btn.props.onClick()
+  assert.equal(T.getTableSnapshot(), model)
+  // 其它会话读不到（键控隔离）
+  assert.match(flattenText(T.MappingSidebarTab({ sessionId: 's-other' })), /还没有确认表/)
+  T.resetForTest()
 })
