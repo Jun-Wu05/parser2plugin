@@ -1854,6 +1854,23 @@ test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/
   assert.equal(noInjectCalls.length, 1, '无 inject 宿主形态也应注册上（直连路径）')
   assert.equal(noInjectCalls[0].kind, T.TAB_KIND)
   assert.ok(noInject.state.injectedKeys.includes('sidebar.right.pane.tab'), '内容体也应挂上')
+
+  // 真机形态终版（第三轮实证）：标准 cordis 代理 ctx——未声明 inject 的属性
+  // 访问被守卫拦截并抛错（"cannot get property ... without inject"）。
+  // 期望：不炸插件、按「服务不在」降级（报错进 TAB_DEBUG，轮询自然失败收场）
+  const guarded = makeClientCtx()
+  const guardedProxyCtx = new Proxy(guarded.ctx, {
+    get(target, prop) {
+      if (prop === 'sidebarRightTabs') {
+        throw new Error('cannot get property "sidebarRightTabs" without inject')
+      }
+      return target[prop]
+    },
+  })
+  exports.apply(guardedProxyCtx)
+  assert.equal(guarded.state.injectedKeys.includes('sidebar.right.pane.tab'), false, '守卫拦截按服务不在降级')
+  // reveal 同理不炸
+  assert.equal(T.revealSidebarTab('s1'), false)
 })
 
 test('#13 页签内容体：读会话记忆渲染计数与「打开大表」；无表空态指路', () => {
