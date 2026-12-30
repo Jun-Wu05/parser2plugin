@@ -1703,10 +1703,23 @@ test('#13 会话记忆：只记合法模型，键控隔离；resetForTest 归零
   assert.deepEqual(T.getSessionModelsSnapshot(), {})
 })
 
-test('#13 右栏直达：openTabIn 优先（带会话），缺失回退 openTab，服务缺位返回 false 不抛', () => {
+test('#13 右栏直达：better-sidebar 优先（openTab 带会话定址），原生 openTabIn/openTab 次之，全缺返回 false 不抛', () => {
   const { exports } = loadClient()
   const T = exports.__testables
   const calls = []
+  // 形态①（0.1.2 线真机）：betterSidebar 在（含 getTab 查注册表）、原生不在
+  const ctxBs = { ...makeClientCtx().ctx, get: (name) => (name === 'betterSidebar'
+    ? {
+        openTab: (seed, scope) => { calls.push(['bs', seed, scope]) },
+        getTab: (id) => (id === T.TAB_ID ? { id } : undefined),
+      }
+    : undefined) }
+  exports.apply(ctxBs)
+  assert.equal(T.revealSidebarTab('s1'), true)
+  assert.deepEqual(calls, [['bs', { type: T.TAB_ID }, { sessionId: 's1' }]], 'better-sidebar openTab 带会话定址优先')
+
+  // 形态②（0.2.x 线宿主）：better-sidebar 不在、原生 openTabIn 在
+  calls.length = 0
   const ctx = { ...makeClientCtx().ctx, get: (name) => (name === 'sidebarRight'
     ? {
         openTabIn: (sid, kind, opts) => { calls.push(['in', sid, kind, opts]) },
@@ -1715,11 +1728,13 @@ test('#13 右栏直达：openTabIn 优先（带会话），缺失回退 openTab�
     : undefined) }
   exports.apply(ctx)
   assert.equal(T.revealSidebarTab('s1'), true)
-  assert.deepEqual(calls, [['in', 's1', 'parser-mapping-review', { revealIfOpened: true }]], 'openTabIn 带会话定址优先')
+  assert.deepEqual(calls, [['in', 's1', 'parser-mapping-review', { revealIfOpened: true }]], '原生 openTabIn 带会话定址次之')
 
   // openTabIn 缺失 → openTab（无会话定址），页签类型与选项不变
   calls.length = 0
-  const ctx2 = { ...makeClientCtx().ctx, get: () => ({ openTab: (kind, opts) => { calls.push(['tab', kind, opts]) } }) }
+  const ctx2 = { ...makeClientCtx().ctx, get: (name) => (name === 'sidebarRight'
+    ? { openTab: (kind, opts) => { calls.push(['tab', kind, opts]) } }
+    : undefined) }
   exports.apply(ctx2)
   assert.equal(T.revealSidebarTab('s1'), true)
   assert.deepEqual(calls, [['tab', 'parser-mapping-review', { revealIfOpened: true }]])
@@ -1796,12 +1811,19 @@ test('#13 右栏页签注册：sidebarRightTabs 就绪即注册类型（id/kind/
   // inject 回调收 scope（官方 ui-chat 同款）：类型注销器经 scope.effect 接
   // 生命周期，内容体槽用 scope.slots——卸载时类型与内容体一起撤。
   const scope = {
-    get: () => ({ register: (entry) => { tabsCalls.push(entry); return () => { disposers.push(entry.id) } } }),
+    get: (name) => (name === 'sidebarRightTabs'
+      ? { register: (entry) => { tabsCalls.push(entry); return () => { disposers.push(entry.id) } } }
+      : undefined),
     effect: (setup) => { effectCleanup = setup(); return () => {} },
     slots: ctx.slots,
   }
-  ctx.inject = (names, cb) => { assert.deepEqual(names, ['sidebarRightTabs']); cb(scope) }
+  // apply 现注册两条 inject（原生 sidebarRightTabs + betterSidebar——真机
+  // 0.1.2 线的实际右栏）；这里只喂原生路，betterSidebar 路 scope.get 不给。
+  const injectNames = []
+  ctx.inject = (names, cb) => { injectNames.push(names[0]); cb(scope) }
   exports.apply(ctx)
+  assert.ok(injectNames.includes('sidebarRightTabs'))
+  assert.ok(injectNames.includes('betterSidebar'), 'better-sidebar 路也应等待（0.1.2 线真机形态）')
 
   // 类型条目：双定址（id=槽键 / kind=open 定址）+ builtin 档 + 引导页入口
   assert.equal(tabsCalls.length, 1)

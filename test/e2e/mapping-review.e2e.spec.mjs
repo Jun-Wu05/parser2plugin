@@ -6,7 +6,8 @@
  * 不经任何 stub store——面板上的可见文本与可见行就是断言面。
  */
 import { beforeEach, afterEach, expect, test, vi } from 'vitest'
-import { cleanup, fireEvent } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import React from 'react'
 import { readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { createBench, makeBigTempFixture } from './bench.mjs'
@@ -479,8 +480,8 @@ test('事件补判：22 分类分组下拉选名落草稿；应用走真实 fiel
 // ------------------------------------------------------------ 切片 9（#13）：直达与回放
 
 test('#13 跃迁直达：结果实时到达自动拉起右栏页签（openTabIn·reveal），不弹模态；回放历史不拉起（故事 23）', async () => {
-  // live 台：初始事件只到 tool/call——卡片以运行态挂载（「正在打开…」）
-  const b = await bench({ live: true })
+  // 0.2.x 线形态（无 better-sidebar，原生 sidebarRight 全功能）
+  const b = await bench({ live: true, betterSidebar: null })
   expect(b.view.container.textContent).toContain('正在打开…')
   expect(b.sidebar.openTabIn).not.toHaveBeenCalled()
 
@@ -492,7 +493,7 @@ test('#13 跃迁直达：结果实时到达自动拉起右栏页签（openTabIn�
   expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeNull()
 
   // 回放：结果预置在历史里（默认 bench 形态）→ 同一个组件、无跃迁 → 不拉起
-  const replay = await bench()
+  const replay = await bench({ betterSidebar: null })
   expect(replay.view.container.textContent).toContain('src_ip→源地址')
   expect(replay.sidebar.openTabIn).not.toHaveBeenCalled()
   expect(replay.sidebar.openTab).not.toHaveBeenCalled()
@@ -502,11 +503,11 @@ test('#13 跃迁直达：结果实时到达自动拉起右栏页签（openTabIn�
 
 test('#13 胶囊：跃迁后常驻输入区（计数徽标），点击再拉起页签；无右栏服务的宿主降级直开模态', async () => {
   // 回放：不写会话记忆 → 胶囊不在场（不亮不弹，故事 23 的被动面）
-  const r = await bench()
+  const r = await bench({ betterSidebar: null })
   expect(r.view.container.querySelector('.p2p-dock-pill')).toBeNull()
 
-  // live：跃迁写会话记忆 → 胶囊出现在输入区并带计数
-  const b = await bench({ live: true })
+  // live：跃迁写会话记忆 → 胶囊出现在输入区并带计数（0.2.x 线形态）
+  const b = await bench({ live: true, betterSidebar: null })
   expect(b.view.container.querySelector('.p2p-dock-pill')).toBeNull()
   await b.appendResult()
   const pill = b.view.container.querySelector('.p2p-dock-pill')
@@ -521,8 +522,9 @@ test('#13 胶囊：跃迁后常驻输入区（计数徽标），点击再拉起�
   expect(b.sidebar.openTabIn).toHaveBeenCalledTimes(2)
   expect(b.view.container.querySelector('.p2p-modal-backdrop')).toBeNull()
 
-  // 降级：右栏服务在但没有 open 方法（老宿主形态）→ 点击胶囊直接开宽表模态
-  const d = await bench({ live: true, sidebarRight: {} })
+  // 降级：右栏服务在但没有 open 方法、better-sidebar 也不在（老宿主形态）
+  // → 点击胶囊直接开宽表模态
+  const d = await bench({ live: true, sidebarRight: {}, betterSidebar: null })
   await d.appendResult()
   d.view.container.querySelector('.p2p-dock-pill').click()
   await d.runtime.flush()
@@ -547,6 +549,7 @@ test('#13 openTab 回退：宿主只有 openTab（0.2.2 线形态）时跃迁与
   const b = await bench({
     live: true,
     sidebarRight: { openResource: vi.fn(), openTab: vi.fn() },
+    betterSidebar: null,
   })
   await b.appendResult()
   // openTabIn 缺失 → openTab 回退：页签类型定址 + revealIfOpened 不变
@@ -556,4 +559,46 @@ test('#13 openTab 回退：宿主只有 openTab（0.2.2 线形态）时跃迁与
   b.view.container.querySelector('.p2p-dock-pill').click()
   await b.runtime.flush()
   expect(b.sidebar.openTab).toHaveBeenCalledTimes(2)
+})
+
+test('#13 better-sidebar 路线（0.1.2 线真机形态）：registerTab 挂进实际右栏，跃迁走 openTab 带会话定址，badge 亮待处理计数', async () => {
+  // 真机完整形态：betterSidebar 服务在（dsh-better-sidebar provide），原生
+  // sidebarRight/sidebarRightTabs 形同虚设（0.1.2-alpha.2 checkout 三证闭环：
+  // 无此服务、空目录、root 无登记）。ui-chat 硬依赖 sidebarRight（0.2.2 线
+  // bench 必须提供）——给空壳，插件的原生三路对空壳全空收场，better-sidebar 路接管。
+  const b = await bench({
+    live: true,
+    sidebarRight: {},
+    sidebarRightTabs: null,
+  })
+  await b.appendResult()
+
+  // 注册：registerTab 挂进 better-sidebar（id/title/single/badge/component）
+  expect(b.betterSidebar.registerTab).toHaveBeenCalledTimes(1)
+  const desc = b.betterSidebar.registerTab.mock.calls[0][0]
+  expect(desc.id).toBe('parser2plugin:mapping-review')
+  expect(desc.title).toBe('标准字段映射表')
+  expect(desc.single).toBe(true)
+  expect(typeof desc.component).toBe('function')
+
+  // badge：未匹配 2 + 事件待确认 2 = 4（真机右栏 tab 条上的计数徽标）
+  expect(desc.badge(undefined, { sessionId: 's-e2e' })).toBe(4)
+  expect(desc.badge(undefined, { sessionId: 's-other' })).toBeNull()
+
+  // 内容体：scope.sessionId → 会话级表记忆。component 返回的是 React 元素
+  // （内部 useSyncExternalStore）——用 testing-library 真渲染再断言可见文本。
+  const rendered = render(React.createElement(() => desc.component({ scope: { sessionId: 's-e2e' } })))
+  expect(rendered.container.textContent).toContain('共 10 个字段')
+  expect(rendered.container.textContent).toContain('打开大表')
+  rendered.unmount()
+
+  // 直达：跃迁走 betterSidebar.openTab（type + 会话 scope），原生侧不碰
+  expect(b.betterSidebar.openTab).toHaveBeenCalledTimes(1)
+  expect(b.betterSidebar.openTab).toHaveBeenCalledWith({ type: 'parser2plugin:mapping-review' }, { sessionId: 's-e2e' })
+  expect(b.sidebar.openTab).toBeUndefined()
+
+  // 胶囊点击 → 同一条 better-sidebar 直达路
+  b.view.container.querySelector('.p2p-dock-pill').click()
+  await b.runtime.flush()
+  expect(b.betterSidebar.openTab).toHaveBeenCalledTimes(2)
 })
